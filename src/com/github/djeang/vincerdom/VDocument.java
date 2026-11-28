@@ -8,6 +8,7 @@ import org.w3c.dom.Text;
 import org.xml.sax.SAXException;
 
 import javax.xml.XMLConstants;
+import javax.xml.namespace.NamespaceContext;
 import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.parsers.ParserConfigurationException;
@@ -23,8 +24,11 @@ import java.nio.file.Files;
 import java.nio.file.OpenOption;
 import java.nio.file.Path;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.Iterator;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
 
 /**
@@ -64,6 +68,22 @@ public final class VDocument {
         Document doc = builder.newDocument();
         Element element = doc.createElement(rootName);
         doc.appendChild(element);
+        return new VDocument(doc, null);
+    }
+
+    /**
+     * Creates a namespace-aware document with a root element of the specified namespace and qualified name,
+     * such as {@code "project"} (default namespace) or {@code "x:root"} (prefixed). The root element declares
+     * the namespace. Elements added afterward inherit the namespaces in scope: see {@link VElement#add(String)}.
+     */
+    public static VDocument of(String namespaceUri, String rootQualifiedName) {
+        Document doc = secureDocumentBuilder(true).newDocument();
+        Element root = doc.createElementNS(namespaceUri, rootQualifiedName);
+        String prefix = root.getPrefix();
+        root.setAttributeNS(XMLConstants.XMLNS_ATTRIBUTE_NS_URI,
+                prefix == null ? XMLConstants.XMLNS_ATTRIBUTE : XMLConstants.XMLNS_ATTRIBUTE + ":" + prefix,
+                namespaceUri);
+        doc.appendChild(root);
         return new VDocument(doc, null);
     }
 
@@ -116,7 +136,7 @@ public final class VDocument {
      * See {@link #parse(InputStream)} for the parser settings.
      */
     public static VDocument parse(String xml) {
-        return parse(xml, secureDocumentBuilder());
+        return parse(xml, secureDocumentBuilder(false));
     }
 
     /**
@@ -125,7 +145,7 @@ public final class VDocument {
      * and the JAXP secure processing limits apply. Internal entities still work. The stream is not closed.
      */
     public static VDocument parse(InputStream inputStream) {
-        return parse(inputStream, secureDocumentBuilder());
+        return parse(inputStream, secureDocumentBuilder(false));
     }
 
     /**
@@ -133,12 +153,24 @@ public final class VDocument {
      * See {@link #parse(InputStream)} for the parser settings.
      */
     public static VDocument parse(Path xmlFile) {
-        return parse(xmlFile, secureDocumentBuilder());
+        return parse(xmlFile, secureDocumentBuilder(false));
     }
 
+    /**
+     * Returns a new {@link DocumentBuilder} that is safe for untrusted documents, as used by the <code>parse</code>
+     * methods without builder argument: external entities and external DTDs are not loaded, and the JAXP secure
+     * processing limits apply. <p>
+     * Pass {@code true} to parse namespace-aware, which namespace-prefixed XPath expressions need:
+     * {@code VDocument.parse(path, VDocument.secureDocumentBuilder(true)).bindNamespace("pom", uri)}.
+     * In a namespace-aware document, unprefixed XPath names only match elements without namespace, so
+     * {@code /project} no longer matches a root element declaring a default namespace: use a bound prefix instead.
+     *
+     * @throws VDomException if the parser can't disable external entities.
+     */
     // See https://cheatsheetseries.owasp.org/cheatsheets/XML_External_Entity_Prevention_Cheat_Sheet.html#java
-    private static DocumentBuilder secureDocumentBuilder() {
+    public static DocumentBuilder secureDocumentBuilder(boolean namespaceAware) {
         DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+        factory.setNamespaceAware(namespaceAware);
         try {
             // Supported by every compliant parser: failing to set them must not go unnoticed.
             factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
@@ -174,6 +206,92 @@ public final class VDocument {
         } catch (IllegalArgumentException e) {
             // not supported by this parser
         }
+    }
+
+    /**
+     * Binds the specified prefix to the specified namespace URI, for the XPath expressions evaluated with
+     * {@link #xPath(String, Object...)} and {@link VElement#xPath(String, Object...)} on this document.
+     * Prefixes declared on the root element are bound automatically; this method overrides them.
+     * Bind a prefix to the default namespace to query it: XPath has no syntax for the default namespace.
+     *
+     * @throws IllegalStateException if this document was not parsed namespace-aware.
+     */
+    public VDocument bindNamespace(String prefix, String namespaceUri) {
+        if (!isNamespaceAware(w3cDocument)) {
+            throw new IllegalStateException("This document is not namespace-aware: XPath can't match namespaces in it. "
+                    + "Parse it with VDocument.parse(.., VDocument.secureDocumentBuilder(true)).");
+        }
+        namespaceBindings(w3cDocument, true).put(prefix, namespaceUri);
+        return this;
+    }
+
+    private static final String NAMESPACES_KEY = VDocument.class.getName() + ".namespaces";
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, String> namespaceBindings(Document document, boolean create) {
+        Map<String, String> bindings = (Map<String, String>) document.getUserData(NAMESPACES_KEY);
+        if (bindings == null && create) {
+            bindings = new HashMap<>();
+            document.setUserData(NAMESPACES_KEY, bindings, null);
+        }
+        return bindings;
+    }
+
+    // Nodes created by a parser or a document that are not namespace-aware (DOM level 1) have no local name.
+    private static boolean isNamespaceAware(Document document) {
+        Element root = document.getDocumentElement();
+        return root != null && root.getLocalName() != null;
+    }
+
+    /**
+     * Returns the namespace context of the specified document for XPath: explicit bindings, then the prefixes
+     * declared on the root element. Returns {@code null} if the document is not namespace-aware.
+     */
+    static NamespaceContext namespaceContext(Document document) {
+        if (!isNamespaceAware(document)) {
+            return null;
+        }
+        Element root = document.getDocumentElement();
+        Map<String, String> bindings = namespaceBindings(document, false);
+        return new NamespaceContext() {
+
+            @Override
+            public String getNamespaceURI(String prefix) {
+                if (prefix == null) {
+                    throw new IllegalArgumentException("prefix can't be null");
+                }
+                if (bindings != null && bindings.containsKey(prefix)) {
+                    return bindings.get(prefix);
+                }
+                if (XMLConstants.XML_NS_PREFIX.equals(prefix)) {
+                    return XMLConstants.XML_NS_URI;
+                }
+                if (prefix.isEmpty()) {
+                    return XMLConstants.NULL_NS_URI;   // unprefixed XPath names have no namespace
+                }
+                String uri = root.lookupNamespaceURI(prefix);
+                return uri == null ? XMLConstants.NULL_NS_URI : uri;
+            }
+
+            @Override
+            public String getPrefix(String namespaceUri) {
+                if (bindings != null) {
+                    for (Map.Entry<String, String> entry : bindings.entrySet()) {
+                        if (entry.getValue().equals(namespaceUri)) {
+                            return entry.getKey();
+                        }
+                    }
+                }
+                return root.lookupPrefix(namespaceUri);
+            }
+
+            @Override
+            public Iterator<String> getPrefixes(String namespaceUri) {
+                String prefix = getPrefix(namespaceUri);
+                return prefix == null ? Collections.<String>emptyIterator()
+                        : Collections.singletonList(prefix).iterator();
+            }
+        };
     }
 
     /**
@@ -353,11 +471,14 @@ public final class VDocument {
     }
 
     /**
-     * Returns an unmodifiable list of elements matching the specified xPath expression.
+     * Returns an unmodifiable list of elements matching the specified xPath expression, after formatting it
+     * with {@link String#format(String, Object...)} and the specified items. In a namespace-aware document, the
+     * expression can use the prefixes declared on the root element or bound with {@link #bindNamespace(String, String)}.
+     *
+     * @throws VDomException if the expression is invalid, uses an unbound prefix, or isn't a node set.
      */
     public List<VElement<Void>> xPath(String xPathExpression, Object... items) {
-        XPathExpression compiledExpression = VXPath.compile(xPathExpression, items);
-        return xPath(compiledExpression);
+        return xPath(VXPath.compile(namespaceContext(w3cDocument), xPathExpression, items));
     }
 
 }

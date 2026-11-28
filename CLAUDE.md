@@ -50,6 +50,8 @@ Important semantics in `VElement`:
 - `xPath(...)` ignores matching nodes that are not elements (attributes, texts).
 - `VElement#xPath` evaluates relative to the element; `VDocument#xPath` from the document.
 - The `parse` methods without a `DocumentBuilder` argument use a hardened builder (no external entities or DTDs). The overloads taking a builder use it as is.
+- Namespaces are opt-in: default parsing is not namespace-aware, so unprefixed XPath keeps matching documents with a default namespace (real POMs). `VDocument.secureDocumentBuilder(true)` gives a namespace-aware hardened builder. "Namespace-aware" is detected per document by `root.getLocalName() != null` (DOM level 1 nodes have none); `VElement#createElement` uses it to create elements with `createElementNS` in the namespace in scope, or plain `createElement` otherwise. Prefix bindings for XPath live in the W3C document's user data (`VDocument#bindNamespace`), so `VElement#xPath` finds them through the owner document.
+- `VXPath`: never set a `NamespaceContext` on a reused `XPath` instance. The JDK keeps resolving the old prefixes even after `reset()`; namespaced compilations use a fresh `XPath`.
 - Deprecated aliases kept for compatibility: `exist()` (use `exists()`), `addSibling()` (use `addSiblingBefore()`).
 
 Coverage: the JaCoCo plugin only instruments forked tests, and JeKa refuses to fork tests on a Java 8 target. Override the target to 21 for the coverage run only (report in `jeka-output/jacoco/`):

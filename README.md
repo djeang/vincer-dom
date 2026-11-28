@@ -161,10 +161,10 @@ String artifactId = testDeps.get(0).get("artifactId").text();    // "junit"
 
 | `VDocument`                                   | `VElement`                                                 |
 |-----------------------------------------------|------------------------------------------------------------|
-| `of(rootName)`, `of(w3cDocument)`             | Navigate: `get(name)`, `child(name[, predicate])`, `children([name[, predicate]])`, `parent()`, `xPath(expression, args...)` |
+| `of(rootName)`, `of(namespaceUri, rootName)`, `of(w3cDocument)` | Navigate: `get(name)`, `child(name[, predicate])`, `children([name[, predicate]])`, `parent()`, `xPath(expression, args...)` |
 | `parse(String \| InputStream \| Path [, builder])` | Add: `add(name)`, `add(name, index)`, `addFirst(name)`, `add(otherElement)`, `addSiblingBefore(name)`, `addSiblingAfter(name)`, `addComment(text)`, `addCData(data)` |
-| `root()`                                      | Remove: `remove()`, `removeChildren([name])` |
-| `xPath(expression, args...)`                  | Content: `text()`, `text(value)`, `tagName()` |
+| `root()`, `bindNamespace(prefix, uri)`        | Remove: `remove()`, `removeChildren([name])` |
+| `xPath(expression, args...)`, `secureDocumentBuilder(namespaceAware)` | Content: `text()`, `text(value)`, `tagName()`, `localName()`, `namespaceUri()` |
 | `print(out \| writer)`, `printAsString()`, `save([path])`, `toString()` | Attributes: `attr(name)`, `attr(name, value)`, `attrs()`, `hasAttr(name)`, `removeAttr(name)` |
 | `getW3cDocument()`                            | Other: `exists()`, `make()`, `apply(consumer)`, `getW3cElement()`, `__` |
 
@@ -175,6 +175,31 @@ A parsed document is re-indented consistently rather than having indentation sta
 `add(otherElement)` moves an element within its document, or copies it from another document. In `add(name, index)`,
 the index counts child elements only, ignoring texts and comments.
 
+### Namespaces
+
+By default, documents are parsed without namespace support, so XPath expressions like `/project/dependencies`
+match even documents declaring a default namespace, such as a `pom.xml`.
+
+To query namespaces, parse with `VDocument.secureDocumentBuilder(true)`, which keeps the protections of the default
+parser. Then bind prefixes with `bindNamespace`; prefixes declared on the root element are bound automatically.
+XPath has no syntax for the default namespace, so bind it to a prefix of your choice:
+
+```java
+VDocument doc = VDocument.parse(pomFile, VDocument.secureDocumentBuilder(true))
+        .bindNamespace("pom", "http://maven.apache.org/POM/4.0.0");
+List<VElement<Void>> deps = doc.xPath("/pom:project/pom:dependencies/pom:dependency");
+doc.root().get("dependencies").add("dependency");    // created in the POM namespace
+```
+
+In a namespace-aware document:
+- Unprefixed XPath names only match elements without namespace, as XPath 1.0 defines.
+- New elements take the namespace in scope: the default one for `add("dependency")`, the bound one for
+  `add("x:item")`. An unbound prefix throws an `IllegalArgumentException`.
+- `get`, `child` and `children` still match names as written in the document, prefix included.
+- `namespaceUri()` and `localName()` return an element's namespace and its name without prefix.
+
+`VDocument.of(namespaceUri, "project")` creates a namespace-aware document whose root declares the namespace.
+
 ### Errors
 
 All exceptions are unchecked:
@@ -183,7 +208,8 @@ All exceptions are unchecked:
 |------------------------|--------------------------------------------------------------------------------------|
 | `VDomException`        | XML can't be processed: malformed document, invalid XPath expression, or a parser, XPath or transformer failure. The JAXP exception is the cause. |
 | `UncheckedIOException` | A file or stream can't be read or written.                                           |
-| `IllegalStateException`| The API is misused: modifying a missing element without `make()`, adding a sibling to the root element, or `save()` on a document not parsed from a file. |
+| `IllegalStateException`| The API is misused: modifying a missing element without `make()`, adding a sibling to the root element, `save()` on a document not parsed from a file, or `bindNamespace` on a document that isn't namespace-aware. |
+| `IllegalArgumentException` | A new element's prefix isn't bound to a namespace, in a namespace-aware document. |
 
 ### Parsing untrusted XML
 
@@ -223,6 +249,7 @@ These changes are not released yet.
   - `parent()` returns the parent element. Unlike `__`, it works on elements found by `children(..)` or `xPath(..)`.
   - `addComment(text)` and `addCData(data)` append a comment or a CDATA section.
   - `VDocument#print(Writer)`, and `VDocument#toString()`, which returns the XML.
+- Namespace support, opt-in: see [Namespaces](#namespaces). Default parsing is unchanged.
 - The jar declares `Automatic-Module-Name: com.github.djeang.vincerdom` for module-path users.
 - No more raw types in the API:
   - `VElement.of(parent, element)` returns a `VElement<P>`.
@@ -238,10 +265,6 @@ These changes are not released yet.
   encoding but the bytes were still UTF-8.
 - `xPath(..)` ignores matches that aren't elements, instead of throwing.
 - `VXPath` is thread-safe, and accepts expressions containing `%` when no arguments are given.
-
-## Roadmap
-
-- Namespace support
 
 ## Contributing
 

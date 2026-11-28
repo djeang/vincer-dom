@@ -1,11 +1,13 @@
 package com.github.djeang.vincerdom;
 
 import org.w3c.dom.Attr;
+import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.NamedNodeMap;
 import org.w3c.dom.Node;
 import org.w3c.dom.NodeList;
 
+import javax.xml.namespace.NamespaceContext;
 import javax.xml.xpath.XPathConstants;
 import javax.xml.xpath.XPathExpression;
 import javax.xml.xpath.XPathExpressionException;
@@ -140,15 +142,41 @@ public final class VElement<P> {
     }
 
     /**
-     * Returns the tag name of the underlying element.
+     * Returns the tag name of the underlying element, as written in the document, with its prefix if any.
      * If the element does not exist, this method returns {@code null}.
-     *
      */
     public String tagName() {
         if (!exists()) {
             return null;
         }
         return w3cElement.getTagName();
+    }
+
+    /**
+     * Returns the tag name of the underlying element without its prefix: {@code "a"} for {@code <x:a>}.
+     * If the element does not exist, this method returns {@code null}.
+     */
+    public String localName() {
+        if (!exists()) {
+            return null;
+        }
+        if (w3cElement.getLocalName() != null) {
+            return w3cElement.getLocalName();
+        }
+        String tagName = w3cElement.getTagName();
+        return tagName.substring(tagName.indexOf(':') + 1);
+    }
+
+    /**
+     * Returns the namespace URI of the underlying element. Returns {@code null} if the element has no namespace,
+     * does not exist, or belongs to a document that was not parsed namespace-aware
+     * (see {@link VDocument#secureDocumentBuilder(boolean)}).
+     */
+    public String namespaceUri() {
+        if (!exists()) {
+            return null;
+        }
+        return w3cElement.getNamespaceURI();
     }
 
     /**
@@ -163,12 +191,17 @@ public final class VElement<P> {
 
     /**
      * Adds a child element of the specified name on the underlying element. This methods returns the
-     * newly created element.
+     * newly created element. <p>
+     * In a namespace-aware document, the new element takes the namespace in scope: the default namespace
+     * for an unprefixed name such as {@code "dependency"}, or the namespace bound to the prefix of a name such as
+     * {@code "x:item"}. This applies to all the methods creating elements.
+     *
      * @throws IllegalStateException if the underlying element does not exist.
+     * @throws IllegalArgumentException if, in a namespace-aware document, the prefix of the name is not bound.
      */
     public VElement<VElement<P>> add(String name) {
         assertExist();
-        Element newElement = w3cElement.getOwnerDocument().createElement(name);
+        Element newElement = createElement(w3cElement, name);
         w3cElement.appendChild(newElement);
         return new VElement<>(this, newElement);
     }
@@ -207,7 +240,7 @@ public final class VElement<P> {
             throw new IndexOutOfBoundsException("Index " + index + " is out of [0, " + elements.size()
                     + "] for the child elements of " + this);
         }
-        Element newElement = w3cElement.getOwnerDocument().createElement(name);
+        Element newElement = createElement(w3cElement, name);
         if (index == elements.size()) {
             w3cElement.appendChild(newElement);
         } else {
@@ -414,22 +447,24 @@ public final class VElement<P> {
     }
 
     /**
-     * Same as {@link #xPath(XPathExpression)}, compiling the specified expression.
+     * Same as {@link #xPath(XPathExpression)}, compiling the specified expression. In a namespace-aware document,
+     * the expression can use the prefixes of the document: see {@link VDocument#bindNamespace(String, String)}.
      *
-     * @throws VDomException if the expression is invalid.
+     * @throws VDomException if the expression is invalid or uses an unbound prefix.
      */
     public List<VElement<Void>> xPath(String xPathExpression) {
-        return xPath(VXPath.compile(xPathExpression));
+        return xPath(xPathExpression, new Object[0]);
     }
 
     /**
-     * Same as {@link #xPath(XPathExpression)}, compiling the specified expression after formatting it
-     * with {@link String#format(String, Object...)} and the specified items.
+     * Same as {@link #xPath(String)}, formatting the expression with {@link String#format(String, Object...)}
+     * and the specified items.
      *
-     * @throws VDomException if the expression is invalid.
+     * @throws VDomException if the expression is invalid or uses an unbound prefix.
      */
     public List<VElement<Void>> xPath(String xPathExpression, Object... items) {
-        return xPath(VXPath.compile(xPathExpression, items));
+        NamespaceContext namespaceContext = exists() ? VDocument.namespaceContext(w3cElement.getOwnerDocument()) : null;
+        return xPath(VXPath.compile(namespaceContext, xPathExpression, items));
     }
 
 
@@ -470,7 +505,7 @@ public final class VElement<P> {
         if (!(w3cElement.getParentNode() instanceof Element)) {
             throw new IllegalStateException("Element " + this + " has no parent element: it can't have siblings.");
         }
-        Element newElement = w3cElement.getOwnerDocument().createElement(name);
+        Element newElement = createElement((Element) w3cElement.getParentNode(), name);
         w3cElement.getParentNode().insertBefore(newElement, before);
         return VElement.of(this.__, newElement);
     }
@@ -527,6 +562,22 @@ public final class VElement<P> {
             this.proxyElement = null;
         }
         return this;
+    }
+
+    // Creates an element to be inserted in the specified parent, in the namespace in scope there.
+    private static Element createElement(Element parent, String qualifiedName) {
+        Document document = parent.getOwnerDocument();
+        if (parent.getLocalName() == null) {   // not namespace-aware (DOM level 1): names are plain strings
+            return document.createElement(qualifiedName);
+        }
+        int colon = qualifiedName.indexOf(':');
+        String prefix = colon < 0 ? null : qualifiedName.substring(0, colon);
+        String namespaceUri = parent.lookupNamespaceURI(prefix);
+        if (prefix != null && namespaceUri == null) {
+            throw new IllegalArgumentException("Prefix '" + prefix + "' of '" + qualifiedName
+                    + "' is not bound to a namespace in " + path(parent));
+        }
+        return document.createElementNS(namespaceUri, qualifiedName);
     }
 
     private List<Element> childElements() {

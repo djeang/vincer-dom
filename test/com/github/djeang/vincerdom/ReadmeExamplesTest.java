@@ -149,6 +149,26 @@ class ReadmeExamplesTest {
         assertEquals("junit", artifactId);
     }
 
+    // ------------------------------------------------------------------ Namespaces
+
+    @Test
+    void namespaces() throws IOException {
+        Path pomFile = tempDir.resolve("pom.xml");
+        Files.write(pomFile, POM.replace("<project>", "<project xmlns=\"http://maven.apache.org/POM/4.0.0\">")
+                .getBytes(StandardCharsets.UTF_8));
+
+        // README: begin namespaces
+        VDocument doc = VDocument.parse(pomFile, VDocument.secureDocumentBuilder(true))
+                .bindNamespace("pom", "http://maven.apache.org/POM/4.0.0");
+        List<VElement<Void>> deps = doc.xPath("/pom:project/pom:dependencies/pom:dependency");
+        doc.root().get("dependencies").add("dependency");    // created in the POM namespace
+        // README: end namespaces
+
+        assertEquals(2, deps.size());
+        assertEquals(3, doc.xPath("//pom:dependency").size());
+        assertEquals("http://maven.apache.org/POM/4.0.0", doc.root().get("dependencies").namespaceUri());
+    }
+
     // Line separators and the newline the JDK transformer may omit after the declaration vary between JDKs.
     private static String normalize(String xml) {
         return xml.replace("\r\n", "\n").replace("?><", "?>\n<");
