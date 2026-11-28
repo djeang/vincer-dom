@@ -163,18 +163,33 @@ String artifactId = testDeps.get(0).get("artifactId").text();    // "junit"
 
 `save()` without a path writes back to the file the document was parsed from. `print` and `printAsString` take an
 optional `Consumer<Transformer>` to change the output settings, which default to UTF-8 with 4-space indentation.
+A parsed document is re-indented consistently rather than having indentation stacked on its existing indentation. Set
+`OutputKeys.INDENT` to `no` to keep the original formatting.
 `add(otherElement)` moves an element within its document, or copies it from another document.
+
+### Parsing untrusted XML
+
+The `parse` methods don't load external entities or external DTDs, which protects against
+[XXE attacks](https://owasp.org/www-community/vulnerabilities/XML_External_Entity_(XXE)_Processing). Internal
+entities still work. To parse a trusted document that needs external entities, pass your own builder to
+`parse(InputStream, DocumentBuilder)`, which uses it as is.
 
 ## Changes since 1.7.1
 
 These changes are not released yet.
 
+- **Behavior change**: the `parse` methods no longer load external entities or external DTDs (see
+  [Parsing untrusted XML](#parsing-untrusted-xml)). Documents that need them must be parsed with
+  `parse(InputStream, DocumentBuilder)`.
 - **Behavior change**: `get(name)` on a missing element no longer creates elements as a side effect. Code relying on
   that, such as `root.get("missing").add("x")`, must now call `make()` first: `root.get("missing").make().add("x")`.
 - `__` now returns the right element after `get("a/b")` and `add(otherElement)`.
 - `attr(name)` returns `null` for a missing attribute, instead of `""`.
 - `remove()` works on the root element.
 - `save(path)` closes the file it writes.
+- Saving a parsed document no longer adds blank lines and extra indentation each time.
+- `print` and `printAsString` write in the encoding set with `OutputKeys.ENCODING`. Before, the declaration said that
+  encoding but the bytes were still UTF-8.
 - `xPath(..)` ignores matches that aren't elements, instead of throwing.
 - `VXPath` is thread-safe, and accepts expressions containing `%` when no arguments are given.
 

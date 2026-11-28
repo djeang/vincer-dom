@@ -4,8 +4,10 @@ import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
 import org.w3c.dom.NodeList;
+import org.w3c.dom.Text;
 import org.xml.sax.SAXException;
 
+import javax.xml.XMLConstants;
 import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.parsers.ParserConfigurationException;
@@ -67,7 +69,10 @@ public final class VDocument {
 
     /**
      * Creates a {@link VDocument} by parsing the content of specified input stream.
-     * The stream content is parsed with the specified documentBuilder.
+     * The stream content is parsed with the specified documentBuilder. <p>
+     * Unlike the other <code>parse</code> methods, no protection against external entities is applied:
+     * the specified builder is used as is. Use this method to parse trusted documents relying on external
+     * entities or DTDs. The stream is not closed.
      */
     public static VDocument parse(InputStream inputStream, DocumentBuilder documentBuilder) {
         Document doc;
@@ -83,6 +88,7 @@ public final class VDocument {
 
     /**
      * Creates a {@link VDocument} by parsing the content of specified string.
+     * See {@link #parse(InputStream)} for the parser settings.
      */
     public static VDocument parse(String xml) {
         ByteArrayInputStream stream = new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8));
@@ -90,33 +96,68 @@ public final class VDocument {
     }
 
     /**
-     * Same as {@link #parse(InputStream, DocumentBuilder)} but using a default {@link DocumentBuilder}.
+     * Same as {@link #parse(InputStream, DocumentBuilder)} but using a default {@link DocumentBuilder}
+     * that is safe for untrusted documents: external entities and external DTDs are not loaded,
+     * and the JAXP secure processing limits apply. Internal entities still work. The stream is not closed.
      */
     public static VDocument parse(InputStream inputStream) {
-        final DocumentBuilder builder;
-        try {
-            builder = DocumentBuilderFactory.newInstance().newDocumentBuilder();
-        } catch (ParserConfigurationException e) {
-            throw new RuntimeException(e);
-        }
-        return parse(inputStream, builder);
+        return parse(inputStream, secureDocumentBuilder());
     }
 
     /**
      * Creates a {@link VDocument} by parsing the content of the specified path.
+     * See {@link #parse(InputStream)} for the parser settings.
      */
     public static VDocument parse(Path xmlFile) {
-        final DocumentBuilder builder;
         Document doc;
         try (InputStream inputStream = Files.newInputStream(xmlFile)) {
-            builder = DocumentBuilderFactory.newInstance().newDocumentBuilder();
-            doc = builder.parse(inputStream);
+            doc = secureDocumentBuilder().parse(inputStream);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
-        } catch (ParserConfigurationException | SAXException e) {
+        } catch (SAXException e) {
             throw new RuntimeException(e);
         }
         return new VDocument(doc, xmlFile);
+    }
+
+    // See https://cheatsheetseries.owasp.org/cheatsheets/XML_External_Entity_Prevention_Cheat_Sheet.html#java
+    private static DocumentBuilder secureDocumentBuilder() {
+        DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+        try {
+            // Supported by every compliant parser: failing to set them must not go unnoticed.
+            factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+            factory.setFeature("http://xml.org/sax/features/external-general-entities", false);
+            factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
+        } catch (ParserConfigurationException e) {
+            throw new IllegalStateException("The XML parser " + factory.getClass().getName()
+                    + " can't disable external entities.", e);
+        }
+        trySetFeature(factory, "http://apache.org/xml/features/nonvalidating/load-external-dtd", false);
+        trySetAttribute(factory, XMLConstants.ACCESS_EXTERNAL_DTD, "");
+        trySetAttribute(factory, XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
+        factory.setXIncludeAware(false);
+        try {
+            return factory.newDocumentBuilder();
+        } catch (ParserConfigurationException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    // Additional protections, specific to some parsers (including the JDK's).
+    private static void trySetFeature(DocumentBuilderFactory factory, String feature, boolean value) {
+        try {
+            factory.setFeature(feature, value);
+        } catch (ParserConfigurationException e) {
+            // not supported by this parser
+        }
+    }
+
+    private static void trySetAttribute(DocumentBuilderFactory factory, String attribute, String value) {
+        try {
+            factory.setAttribute(attribute, value);
+        } catch (IllegalArgumentException e) {
+            // not supported by this parser
+        }
     }
 
     /**
@@ -142,14 +183,20 @@ public final class VDocument {
         return printAsString(transformerConfigurer -> {});
     }
 
+    /**
+     * Same as {@link #printAsString()} but caller can modify the default XML transformer using the
+     * specified {@link Consumer}. The XML declaration states the configured encoding.
+     */
     public String printAsString(Consumer<Transformer> transformerConfigurer) {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        print(baos, transformerConfigurer);
-        return new String(baos.toByteArray(), StandardCharsets.UTF_8);
+        StringWriter writer = new StringWriter();
+        transform(new StreamResult(writer), transformerConfigurer);
+        return writer.toString();
     }
 
     /**
-     * Outputs xml in the specified stream.
+     * Outputs xml in the specified stream, encoded in UTF-8 and indented with 4 spaces.
+     * Whitespace-only text nodes spanning several lines (typically, the indentation of a parsed document)
+     * are replaced by the new indentation. The document itself is not modified. The stream is not closed.
      */
     public void print(OutputStream out) {
         print(out, configurer -> {});
@@ -157,9 +204,14 @@ public final class VDocument {
 
     /**
      * Same as {@link #print(OutputStream)} but caller can modify the default XML transformer using the
-     * specified {@link Consumer<Transformer>}.
+     * specified {@link Consumer}. The output is encoded with the configured {@link OutputKeys#ENCODING}.
+     * When {@link OutputKeys#INDENT} is set to <code>no</code>, the original formatting is kept.
      */
     public void print(OutputStream out, Consumer<Transformer> transformerConfigurer) {
+        transform(new StreamResult(out), transformerConfigurer);
+    }
+
+    private void transform(StreamResult result, Consumer<Transformer> transformerConfigurer) {
         TransformerFactory tf = TransformerFactory.newInstance();
         final Transformer transformer;
         try {
@@ -173,14 +225,35 @@ public final class VDocument {
         transformer.setOutputProperty(OutputKeys.ENCODING, "UTF-8");
         transformer.setOutputProperty("{http://xml.apache.org/xslt}indent-amount", "4");
         transformerConfigurer.accept(transformer);
-        Writer writer = new OutputStreamWriter(out, StandardCharsets.UTF_8);
+        Node source = w3cDocument;
+        if ("yes".equals(transformer.getOutputProperty(OutputKeys.INDENT))) {
+            // The transformer adds its indentation to the existing one: remove the existing one from a copy.
+            source = w3cDocument.cloneNode(true);
+            removeIndentation(source);
+        }
         try {
-            transformer.transform(new DOMSource(w3cDocument), new StreamResult(writer));
-            writer.flush();
+            transformer.transform(new DOMSource(source), result);
         } catch (TransformerException e) {
             throw new RuntimeException(e);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+        }
+    }
+
+    private static void removeIndentation(Node node) {
+        if (node instanceof Element && "preserve".equals(((Element) node).getAttribute("xml:space"))) {
+            return;
+        }
+        Node child = node.getFirstChild();
+        while (child != null) {
+            Node next = child.getNextSibling();
+            if (child.getNodeType() == Node.TEXT_NODE) {
+                String text = ((Text) child).getData();
+                if (text.trim().isEmpty() && text.indexOf('\n') >= 0) {
+                    node.removeChild(child);
+                }
+            } else {
+                removeIndentation(child);
+            }
+            child = next;
         }
     }
 
