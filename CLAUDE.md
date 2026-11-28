@@ -53,4 +53,4 @@ Coverage: the JaCoCo plugin only instruments forked tests, and JeKa refuses to f
 ./jeka -cp=dev.jeka:jacoco-plugin jacoco: project: javaVersion=21 test.fork=true test
 ```
 
-Code examples in `README.md` are mirrored by tests (`EditTest`, `DocSamples`). Keep the two in sync when the API changes.
+Every code sample in `README.md` is copied verbatim from `ReadmeExamplesTest`, between `// README: begin <name>` / `end` markers, with its output asserted. When changing the README or the API, update both. Unreleased changes go in the README's "Changes since <last tag>" section.
