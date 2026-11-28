@@ -47,7 +47,6 @@ class VElementTypingTest {
     }
 
     @Test
-    @SuppressWarnings("deprecation")
     void elementXPath_resultsHaveNoChainParent() {
         List<VElement<Void>> bs = VDocument.parse(XML).root().xPath("a/b");
         assertEquals(1, bs.size());
@@ -63,7 +62,7 @@ class VElementTypingTest {
         assertSame(a, back);
         assertEquals("new", doc.root().get("a/c").text());
 
-        VElement<Void> sibling = a.addSibling("first");
+        VElement<Void> sibling = a.addSiblingBefore("first");
         assertNull(sibling.__);
         assertEquals("first", doc.root().children().get(0).tagName());
     }
@@ -100,8 +99,8 @@ class VElementTypingTest {
         Consumer<VElement<?>> addMarker = el -> el.add("marker");
         VDocument doc = VDocument.parse(XML);
         doc.root().apply(addMarker).apply(this::addOther);
-        assertTrue(doc.root().get("marker").exist());
-        assertTrue(doc.root().get("other").exist());
+        assertTrue(doc.root().get("marker").exists());
+        assertTrue(doc.root().get("other").exists());
     }
 
     private void addOther(VElement<?> el) {

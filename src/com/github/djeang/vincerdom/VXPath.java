@@ -20,13 +20,15 @@ public final class VXPath {
     /**
      * Compiles a string to a {@link XPathExpression}. If items are specified, the expression is first
      * formatted with {@link String#format(String, Object...)}.
+     *
+     * @throws VDomException if the expression is invalid.
      */
     public static XPathExpression compile(String expression, Object ...items) {
         String formatted = items.length == 0 ? expression : String.format(expression, items);
         try {
             return XPATH.get().compile(formatted);
         } catch (XPathExpressionException e) {
-            throw new IllegalStateException("Error when compiling xPath expression " + expression, e);
+            throw new VDomException("Error when compiling xPath expression " + formatted, e);
         }
     }
 

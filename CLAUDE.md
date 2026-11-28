@@ -34,19 +34,22 @@ The top-level `workflows/` directory is untracked and not used by CI (it looks c
 
 ## Architecture
 
-The whole API is three classes in `com.github.djeang.vincerdom`:
+The whole API is four classes in `com.github.djeang.vincerdom`:
 
 - **`VDocument`** wraps `org.w3c.dom.Document`: factories (`of`, `parse` from String/InputStream/Path), `root()`, printing/saving (with an optional `Transformer` configurer), and `xPath(...)`. A document parsed from a `Path` remembers it, so `save()` with no path writes back to it.
 - **`VElement<P>`** wraps `org.w3c.dom.Element`. The type parameter `P` is the parent in the fluent chain, and the public final field `__` returns to it. This is how a single chained statement can mirror the XML tree (`.add("x").text("..").__`). Methods that go down the tree (`add`, `get`) return `VElement<VElement<P>>`. Methods that act on the current element return `VElement<P>`. Elements obtained by `children()`, `child()` or `xPath()` are `VElement<Void>`, because they are not part of a chain.
 - **`VXPath`** compiles XPath expressions, with `String.format`-style arguments.
+- **`VDomException`** is thrown for any XML processing failure (parse, XPath, transformer). I/O failures throw `UncheckedIOException`; API misuse (writing to a missing element, sibling of the root, `save()` without a source file) throws `IllegalStateException`. Keep that split when adding code.
 
 Important semantics in `VElement`:
 - **Proxy elements**: `get(name)` never returns null and never modifies the document. If the child is missing, it returns a `VElement` with no underlying w3c element, backed by a private `ElementProxy` (parent + name). Read methods (`text()`, `tagName()`, `children()`) return null or empty on such an element. Write methods (`text(String)`, `attr(String,String)`, `add`, `remove`, `apply`…) throw `IllegalStateException` until `make()` is called. `make()` creates the element and any missing ancestors, reusing an element that another proxy created in the meantime.
 - `get("a/b/c")` takes slash-separated paths and resolves them one segment at a time. The result is re-parented so that `__` returns the calling element, not the intermediate one.
-- `child(name)` returns `null` when there is no match, unlike `get`. `children(...)` returns only the direct element children.
+- `get`, `child` and `children` all accept slash paths and match direct children only. `child` returns `null` when there is no match; `get` returns a placeholder.
 - `add(VElement)` moves the source within the same document, or copies it (`importNode`) from another document. The result's `__` is always the calling element.
 - `xPath(...)` ignores matching nodes that are not elements (attributes, texts).
-- `VElement#xPath` is deprecated in favor of `VDocument#xPath`.
+- `VElement#xPath` evaluates relative to the element; `VDocument#xPath` from the document.
+- The `parse` methods without a `DocumentBuilder` argument use a hardened builder (no external entities or DTDs). The overloads taking a builder use it as is.
+- Deprecated aliases kept for compatibility: `exist()` (use `exists()`), `addSibling()` (use `addSiblingBefore()`).
 
 Coverage: the JaCoCo plugin only instruments forked tests, and JeKa refuses to fork tests on a Java 8 target. Override the target to 21 for the coverage run only (report in `jeka-output/jacoco/`):
 ```shell

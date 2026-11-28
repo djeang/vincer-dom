@@ -59,7 +59,7 @@ public final class VDocument {
         try {
             builder = dbf.newDocumentBuilder();
         } catch (ParserConfigurationException e) {
-            throw new RuntimeException(e);
+            throw new VDomException("Can't create a DocumentBuilder", e);
         }
         Document doc = builder.newDocument();
         Element element = doc.createElement(rootName);
@@ -73,17 +73,42 @@ public final class VDocument {
      * Unlike the other <code>parse</code> methods, no protection against external entities is applied:
      * the specified builder is used as is. Use this method to parse trusted documents relying on external
      * entities or DTDs. The stream is not closed.
+     *
+     * @throws VDomException if the content is not well-formed XML.
+     * @throws UncheckedIOException if the stream can't be read.
      */
     public static VDocument parse(InputStream inputStream, DocumentBuilder documentBuilder) {
-        Document doc;
-        try {
-            doc = documentBuilder.parse(inputStream);
-        } catch (SAXException e) {
-            throw new RuntimeException(e);
+        return new VDocument(parseW3c(inputStream, documentBuilder, null), null);
+    }
+
+    /**
+     * Same as {@link #parse(InputStream, DocumentBuilder)}, parsing the specified string.
+     */
+    public static VDocument parse(String xml, DocumentBuilder documentBuilder) {
+        return parse(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)), documentBuilder);
+    }
+
+    /**
+     * Same as {@link #parse(InputStream, DocumentBuilder)}, parsing the specified file.
+     * {@link #save(OpenOption...)} writes back to this file.
+     */
+    public static VDocument parse(Path xmlFile, DocumentBuilder documentBuilder) {
+        try (InputStream inputStream = Files.newInputStream(xmlFile)) {
+            return new VDocument(parseW3c(inputStream, documentBuilder, xmlFile), xmlFile);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
-        return new VDocument(doc, null);
+    }
+
+    private static Document parseW3c(InputStream inputStream, DocumentBuilder documentBuilder, Path source) {
+        try {
+            return documentBuilder.parse(inputStream);
+        } catch (SAXException e) {
+            throw new VDomException("Can't parse " + (source == null ? "XML" : source.toString())
+                    + ": " + e.getMessage(), e);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     /**
@@ -91,8 +116,7 @@ public final class VDocument {
      * See {@link #parse(InputStream)} for the parser settings.
      */
     public static VDocument parse(String xml) {
-        ByteArrayInputStream stream = new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8));
-        return parse(stream);
+        return parse(xml, secureDocumentBuilder());
     }
 
     /**
@@ -109,15 +133,7 @@ public final class VDocument {
      * See {@link #parse(InputStream)} for the parser settings.
      */
     public static VDocument parse(Path xmlFile) {
-        Document doc;
-        try (InputStream inputStream = Files.newInputStream(xmlFile)) {
-            doc = secureDocumentBuilder().parse(inputStream);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        } catch (SAXException e) {
-            throw new RuntimeException(e);
-        }
-        return new VDocument(doc, xmlFile);
+        return parse(xmlFile, secureDocumentBuilder());
     }
 
     // See https://cheatsheetseries.owasp.org/cheatsheets/XML_External_Entity_Prevention_Cheat_Sheet.html#java
@@ -129,7 +145,7 @@ public final class VDocument {
             factory.setFeature("http://xml.org/sax/features/external-general-entities", false);
             factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
         } catch (ParserConfigurationException e) {
-            throw new IllegalStateException("The XML parser " + factory.getClass().getName()
+            throw new VDomException("The XML parser " + factory.getClass().getName()
                     + " can't disable external entities.", e);
         }
         trySetFeature(factory, "http://apache.org/xml/features/nonvalidating/load-external-dtd", false);
@@ -139,7 +155,7 @@ public final class VDocument {
         try {
             return factory.newDocumentBuilder();
         } catch (ParserConfigurationException e) {
-            throw new IllegalStateException(e);
+            throw new VDomException("Can't create a DocumentBuilder", e);
         }
     }
 
@@ -217,7 +233,7 @@ public final class VDocument {
         try {
             transformer = tf.newTransformer();
         } catch (TransformerConfigurationException e) {
-            throw new RuntimeException(e);
+            throw new VDomException("Can't create an XML transformer", e);
         }
         transformer.setOutputProperty(OutputKeys.OMIT_XML_DECLARATION, "no");
         transformer.setOutputProperty(OutputKeys.METHOD, "xml");
@@ -234,7 +250,10 @@ public final class VDocument {
         try {
             transformer.transform(new DOMSource(source), result);
         } catch (TransformerException e) {
-            throw new RuntimeException(e);
+            throw new VDomException("Can't output the document: " + e.getMessage(), e);
+        } catch (RuntimeException e) {
+            // JDK transformers fail with unchecked exceptions on some invalid settings (e.g. an unknown METHOD).
+            throw new VDomException("Can't output the document, check the transformer settings: " + e, e);
         }
     }
 
@@ -299,7 +318,7 @@ public final class VDocument {
         try {
             nodeList = (NodeList) xPathExpression.evaluate(this.w3cDocument, XPathConstants.NODESET);
         } catch (XPathExpressionException e) {
-            throw new IllegalStateException("Error when evaluating xPath expression " + xPathExpression, e);
+            throw new VDomException("Error when evaluating xPath expression " + xPathExpression, e);
         }
         for (int i = 0; i < nodeList.getLength(); i++) {
             Node node = nodeList.item(i);

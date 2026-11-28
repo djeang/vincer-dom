@@ -83,7 +83,7 @@ public final class VElement<P> {
      * attribute exists or if the underlying element does not exist.
      */
     public String attr(String name) {
-        if (!exist() || !w3cElement.hasAttribute(name)) {
+        if (!exists() || !w3cElement.hasAttribute(name)) {
             return null;
         }
         return w3cElement.getAttribute(name);
@@ -115,7 +115,7 @@ public final class VElement<P> {
      *
      */
     public String tagName() {
-        if (!exist()) {
+        if (!exists()) {
             return null;
         }
         return w3cElement.getTagName();
@@ -125,7 +125,7 @@ public final class VElement<P> {
      * Returns the text pof the underlying element. <code>null</code> if the underlying element does not exist.
      */
     public String text() {
-        if (!exist()) {
+        if (!exists()) {
             return null;
         }
         return w3cElement.getTextContent();
@@ -163,10 +163,12 @@ public final class VElement<P> {
     }
 
     /**
-     * Returns the first child element of the underlying element having the specified name. <p>
-     * The name can be a path of slash-separated names (e.g. {@code "build/plugins/plugin"}).
-     * If no such element exist, this method returns a proxy element that let creation possible afterward,
-     * using {@link #make()}. This method never modifies the document.
+     * Returns the first child element of the underlying element having the specified name, as part of the chain:
+     * its {@link #__} returns this element. <p>
+     * The name can be a path of slash-separated names (e.g. {@code "build/plugins/plugin"}). <p>
+     * This method never returns {@code null}: if no such element exists, it returns a placeholder,
+     * on which read methods return {@code null} or empty lists, and that {@link #make()} creates.
+     * This method never modifies the document. Use {@link #child(String)} to get {@code null} instead.
      */
     public VElement<VElement<P>> get(String name) {
         if (name.contains("/")) {
@@ -175,12 +177,12 @@ public final class VElement<P> {
             VElement<?> target = get(firstSegment).get(lastSegment);
 
             // Re-parent the target, so that '__' returns this element and not the intermediate one.
-            if (target.exist()) {
+            if (target.exists()) {
                 return new VElement<>(this, target.w3cElement);
             }
             return new VElement<>(this, target.proxyElement.parent, target.proxyElement.name);
         }
-        if (exist()) {
+        if (exists()) {
             Element child = firstChildElement(name);
             if (child != null) {
                 return new VElement<>(this, child);
@@ -191,9 +193,16 @@ public final class VElement<P> {
 
     /**
      * Returns an unmodifiable list of the child elements having the specified name and verifying the specified predicate.
-     * Returns an empty list if the underlying element does not exist.
+     * The name can be a path of slash-separated names: {@code children("build/plugins/plugin", ..)} returns
+     * the matching {@code plugin} elements of the first {@code build/plugins} element.
+     * Returns an empty list if the underlying element, or an element of the path, does not exist.
+     * The returned elements are out of the chain: their {@link #__} is {@code null}.
      */
     public List<VElement<Void>> children(String name, Predicate<? super VElement<Void>> predicate) {
+        int lastSlash = name.lastIndexOf('/');
+        if (lastSlash >= 0) {
+            return get(name.substring(0, lastSlash)).children(name.substring(lastSlash + 1), predicate);
+        }
         return children().stream()
                 .filter(element -> name.equals(element.tagName()))
                 .filter(predicate)
@@ -201,8 +210,8 @@ public final class VElement<P> {
     }
 
     /**
-     * Returns an unmodifiable list of the child elements having the specified name.
-     * Returns an empty list if the underlying element does not exist.
+     * Returns an unmodifiable list of the child elements having the specified name, which can be a path.
+     * See {@link #children(String, Predicate)}.
      */
     public List<VElement<Void>> children(String name) {
         return children(name, el -> true);
@@ -214,7 +223,7 @@ public final class VElement<P> {
      * The returned elements are out of the chain: their {@link #__} is {@code null}.
      */
     public List<VElement<Void>> children() {
-        if (!exist()) {
+        if (!exists()) {
             return Collections.emptyList();
         }
         List<VElement<Void>> result = new LinkedList<>();
@@ -229,16 +238,18 @@ public final class VElement<P> {
     }
 
     /**
-     * Returns the child first child of this element having the specified name and verifying the specified predicate.
-     * Returns <code>null</null> if the underlying element does not exist or no such named child exists.
+     * Returns the first child element having the specified name and verifying the specified predicate.
+     * The name can be a path of slash-separated names, as for {@link #children(String, Predicate)}. <p>
+     * Unlike {@link #get(String)}, this method returns {@code null} if no such element exists.
+     * The returned element is out of the chain: its {@link #__} is {@code null}.
      */
     public VElement<Void> child(String name, Predicate<? super VElement<Void>> predicate) {
         return children(name, predicate).stream().findFirst().orElse(null);
     }
 
     /**
-     * Returns the child first child of this element having the specified name.
-     * Returns <code>null</null> if the underlying element does not exist or no such named child exists.
+     * Returns the first child element having the specified name, which can be a path, or {@code null} if no such
+     * element exists. See {@link #child(String, Predicate)}.
      */
     public VElement<Void> child(String name) {
         return child(name, vElement -> true);
@@ -247,13 +258,16 @@ public final class VElement<P> {
 
 
     /**
-     * Returns an unmodifiable list of elements matching the specified xPath expression.
+     * Returns an unmodifiable list of elements matching the specified xPath expression, evaluated with this element
+     * as context node: relative expressions such as {@code "plugins/plugin"} start from this element.
+     * Matching nodes that are not elements (attributes, texts...) are ignored.
+     * Returns an empty list if this element does not exist.
+     * The returned elements are out of the chain: their {@link #__} is {@code null}.
      *
-     * @deprecated Use {@link VDocument#xPath(XPathExpression)} instead
+     * @throws VDomException if the expression can't be evaluated as a node set.
      */
-    @Deprecated
     public List<VElement<Void>> xPath(XPathExpression xPathExpression) {
-        if (!exist()) {
+        if (!exists()) {
             return Collections.emptyList();
         }
         List<VElement<Void>> result = new LinkedList<>();
@@ -261,7 +275,7 @@ public final class VElement<P> {
         try {
             nodeList = (NodeList) xPathExpression.evaluate(w3cElement, XPathConstants.NODESET);
         } catch (XPathExpressionException e) {
-            throw new IllegalStateException("Error when evaluating xPath expression " + xPathExpression, e);
+            throw new VDomException("Error when evaluating xPath expression " + xPathExpression, e);
         }
         for (int i = 0; i < nodeList.getLength(); i++) {
             Node node = nodeList.item(i);
@@ -273,26 +287,64 @@ public final class VElement<P> {
     }
 
     /**
-     * Returns an unmodifiable list of elements matching the specified xPath expression.
+     * Same as {@link #xPath(XPathExpression)}, compiling the specified expression.
      *
-     * @deprecated Use {@link VDocument#xPath(String)} instead
+     * @throws VDomException if the expression is invalid.
      */
-    @Deprecated
     public List<VElement<Void>> xPath(String xPathExpression) {
-        XPathExpression compiledExpression = VXPath.compile(xPathExpression);
-        return xPath(compiledExpression);
+        return xPath(VXPath.compile(xPathExpression));
+    }
+
+    /**
+     * Same as {@link #xPath(XPathExpression)}, compiling the specified expression after formatting it
+     * with {@link String#format(String, Object...)} and the specified items.
+     *
+     * @throws VDomException if the expression is invalid.
+     */
+    public List<VElement<Void>> xPath(String xPathExpression, Object... items) {
+        return xPath(VXPath.compile(xPathExpression, items));
     }
 
 
 
     /**
-     * Adds a sibling element of the specified name just before this one. This method returns the newly
-     * created element.
+     * Adds a sibling element of the specified name just before this one, and returns it.
+     * The new element has the same {@link #__} as this one.
+     *
+     * @throws IllegalStateException if this element does not exist, or has no parent element.
      */
-    public VElement<P> addSibling(String name) {
+    public VElement<P> addSiblingBefore(String name) {
+        return insertSibling(name, w3cElement);
+    }
+
+    /**
+     * Adds a sibling element of the specified name just after this one, and returns it.
+     * The new element has the same {@link #__} as this one.
+     *
+     * @throws IllegalStateException if this element does not exist, or has no parent element.
+     */
+    public VElement<P> addSiblingAfter(String name) {
         assertExist();
+        return insertSibling(name, w3cElement.getNextSibling());
+    }
+
+    /**
+     * Adds a sibling element of the specified name just before this one, and returns it.
+     *
+     * @deprecated Use {@link #addSiblingBefore(String)}, which does the same, or {@link #addSiblingAfter(String)}.
+     */
+    @Deprecated
+    public VElement<P> addSibling(String name) {
+        return addSiblingBefore(name);
+    }
+
+    private VElement<P> insertSibling(String name, Node before) {
+        assertExist();
+        if (!(w3cElement.getParentNode() instanceof Element)) {
+            throw new IllegalStateException("Element " + this + " has no parent element: it can't have siblings.");
+        }
         Element newElement = w3cElement.getOwnerDocument().createElement(name);
-        w3cElement.getParentNode().insertBefore(newElement, w3cElement);
+        w3cElement.getParentNode().insertBefore(newElement, before);
         return VElement.of(this.__, newElement);
     }
 
@@ -318,10 +370,21 @@ public final class VElement<P> {
     }
 
     /**
-     * Returns <code>true</code> if the underlying element exist.
+     * Returns <code>true</code> if the underlying element exists, <code>false</code> if this is a placeholder
+     * for a missing element.
      */
-    public boolean exist() {
+    public boolean exists() {
         return w3cElement != null;
+    }
+
+    /**
+     * Same as {@link #exists()}.
+     *
+     * @deprecated Use {@link #exists()}.
+     */
+    @Deprecated
+    public boolean exist() {
+        return exists();
     }
 
     /**
@@ -329,7 +392,7 @@ public final class VElement<P> {
      * Does nothing if the underlying element already exists.
      */
     public VElement<P> make() {
-        if (!exist()) {
+        if (!exists()) {
             if (proxyElement == null) {
                 throw new IllegalStateException("Element " + this + " cannot be created as it has no parent.");
             }
@@ -362,7 +425,7 @@ public final class VElement<P> {
      */
     @Override
     public String toString() {
-        if (exist()) {
+        if (exists()) {
             return path(w3cElement);
         }
         if (proxyElement == null) {
@@ -395,7 +458,7 @@ public final class VElement<P> {
         VElement create() {
             parent.make();
             VElement existing = parent.get(name);  // may have been created by another proxy meanwhile
-            if (existing.exist()) {
+            if (existing.exists()) {
                 return existing;
             }
             return parent.add(name);

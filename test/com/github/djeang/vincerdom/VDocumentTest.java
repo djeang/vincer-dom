@@ -53,12 +53,12 @@ class VDocumentTest {
     void parse_inputStreamWithBuilder() throws Exception {
         InputStream in = new ByteArrayInputStream("<root><a/></root>".getBytes(StandardCharsets.UTF_8));
         VDocument doc = VDocument.parse(in, DocumentBuilderFactory.newInstance().newDocumentBuilder());
-        assertTrue(doc.root().get("a").exist());
+        assertTrue(doc.root().get("a").exists());
     }
 
     @Test
-    void parse_malformedXml_throwsRuntimeException() {
-        assertThrows(RuntimeException.class, () -> VDocument.parse("<root>"));
+    void parse_malformedXml_throwsVDomException() {
+        assertThrows(VDomException.class, () -> VDocument.parse("<root>"));
     }
 
     @Test
@@ -85,10 +85,11 @@ class VDocumentTest {
     }
 
     @Test
-    void parse_malformedFile_throwsRuntimeException() throws IOException {
+    void parse_malformedFile_throwsVDomException() throws IOException {
         Path file = tempDir.resolve("bad.xml");
         Files.write(file, "<root>".getBytes(StandardCharsets.UTF_8));
-        assertThrows(RuntimeException.class, () -> VDocument.parse(file));
+        VDomException e = assertThrows(VDomException.class, () -> VDocument.parse(file));
+        assertTrue(e.getMessage().contains(file.toString()), e.getMessage());
     }
 
     @Test
@@ -117,9 +118,9 @@ class VDocumentTest {
     }
 
     @Test
-    void print_badTransformerConfig_throwsRuntimeException() {
+    void print_badTransformerConfig_throwsVDomException() {
         VDocument doc = VDocument.of("root");
-        assertThrows(RuntimeException.class, () -> doc.print(new ByteArrayOutputStream(),
+        assertThrows(VDomException.class, () -> doc.print(new ByteArrayOutputStream(),
                 t -> t.setOutputProperty(OutputKeys.METHOD, "not-a-method")));
     }
 
@@ -183,14 +184,14 @@ class VDocumentTest {
     }
 
     @Test
-    void xPath_nonNodeSetExpression_throwsIllegalState() {
+    void xPath_nonNodeSetExpression_throwsVDomException() {
         VDocument doc = VDocument.parse("<root/>");
-        assertThrows(IllegalStateException.class, () -> doc.xPath("count(/root)"));
+        assertThrows(VDomException.class, () -> doc.xPath("count(/root)"));
     }
 
     @Test
-    void vxPath_invalidExpression_throwsIllegalState() {
-        IllegalStateException e = assertThrows(IllegalStateException.class, () -> VXPath.compile("/root["));
+    void vxPath_invalidExpression_throwsVDomException() {
+        VDomException e = assertThrows(VDomException.class, () -> VXPath.compile("/root["));
         assertTrue(e.getMessage().contains("/root["));
     }
 

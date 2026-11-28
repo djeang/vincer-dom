@@ -13,7 +13,7 @@ Vincer-Dom is a thin wrapper over `org.w3c.dom` that fixes both problems:
   a whole edit fits in one chained statement, indented like the document itself.
 - **No null checks.** Looking up a missing element returns a placeholder. Reading it returns `null` or an empty
   list, and `make()` creates it along with any missing parents.
-- **No lock-in.** Only two classes, `VDocument` and `VElement`, wrap their W3C counterparts. The W3C objects stay
+- **No lock-in.** Two classes, `VDocument` and `VElement`, wrap their W3C counterparts. The W3C objects stay
   reachable with `getW3cDocument()` and `getW3cElement()`.
 - **No dependencies.** It runs on Java 8 or later.
 
@@ -94,7 +94,7 @@ placeholder:
 | `text()`, `attr(name)`, `tagName()` | `null`                                                      |
 | `children(..)`, `xPath(..)`      | empty list                                                     |
 | `get(name)`                      | another placeholder, so a lookup can go as deep as needed      |
-| `exist()`                        | `false`                                                        |
+| `exists()`                       | `false`                                                        |
 | `make()`                         | creates the element and its missing parents, then returns it |
 | `text(..)`, `attr(..)`, `add(..)`, `remove()`... | `IllegalStateException`: call `make()` first   |
 
@@ -104,8 +104,9 @@ VElement<Void> junit = doc.root().get("dependencies").child("dependency",
         dep -> "junit".equals(dep.get("artifactId").text()));                  // null if none matches
 ```
 
-`get` accepts slash-separated paths, and returns the first *direct* child with that name. Use `child(name)` instead
-when you want `null` for a missing element.
+`get`, `child` and `children` all accept slash-separated paths, and match *direct* children only. `get` and `child`
+both return the first matching element. They differ only when none exists: `get` returns a placeholder, `child`
+returns `null`.
 
 ## Usage
 
@@ -145,8 +146,9 @@ String xml = VDocument.of("accounts")
 
 ### Query with XPath
 
-`VDocument#xPath` takes optional `String.format` arguments, and returns only matching *elements*: attribute or text
-matches are left out.
+`xPath` takes optional `String.format` arguments, and returns only matching *elements*: attribute or text matches
+are left out. On a `VDocument`, the expression starts from the document. On a `VElement`, relative expressions start
+from that element, as in `build.xPath("plugins/plugin")`.
 
 ```java
 List<VElement<Void>> testDeps = doc.xPath("/project/dependencies/dependency[scope='%s']", "test");
@@ -160,9 +162,9 @@ String artifactId = testDeps.get(0).get("artifactId").text();    // "junit"
 | `VDocument`                                   | `VElement`                                                 |
 |-----------------------------------------------|------------------------------------------------------------|
 | `of(rootName)`, `of(w3cDocument)`             | `get(name)`, `child(name[, predicate])`, `children([name[, predicate]])` |
-| `parse(String \| InputStream \| Path)`         | `add(name)`, `add(otherElement)`, `addSibling(name)`, `remove()` |
+| `parse(String \| InputStream \| Path [, builder])` | `add(name)`, `add(otherElement)`, `addSiblingBefore(name)`, `addSiblingAfter(name)`, `remove()` |
 | `root()`                                      | `text()`, `text(value)`, `attr(name)`, `attr(name, value)`, `removeAttr(name)` |
-| `xPath(expression, args...)`                  | `exist()`, `make()`, `apply(consumer)`, `tagName()`        |
+| `xPath(expression, args...)`                  | `xPath(expression, args...)`, `exists()`, `make()`, `apply(consumer)`, `tagName()` |
 | `print(out)`, `printAsString()`, `save([path])` | `getW3cElement()`, `__`                                  |
 
 `save()` without a path writes back to the file the document was parsed from. `print` and `printAsString` take an
@@ -170,6 +172,16 @@ optional `Consumer<Transformer>` to change the output settings, which default to
 A parsed document is re-indented consistently rather than having indentation stacked on its existing indentation. Set
 `OutputKeys.INDENT` to `no` to keep the original formatting.
 `add(otherElement)` moves an element within its document, or copies it from another document.
+
+### Errors
+
+All exceptions are unchecked:
+
+| Exception              | Thrown when                                                                          |
+|------------------------|--------------------------------------------------------------------------------------|
+| `VDomException`        | XML can't be processed: malformed document, invalid XPath expression, or a parser, XPath or transformer failure. The JAXP exception is the cause. |
+| `UncheckedIOException` | A file or stream can't be read or written.                                           |
+| `IllegalStateException`| The API is misused: modifying a missing element without `make()`, adding a sibling to the root element, or `save()` on a document not parsed from a file. |
 
 ### Parsing untrusted XML
 
@@ -190,11 +202,23 @@ These changes are not released yet.
 - `__` now returns the right element after `get("a/b")` and `add(otherElement)`.
 - `__` is `null` on elements found by `children(..)`, `child(..)` and `xPath(..)`, as their `VElement<Void>` type
   says. Before, it held an element or the document, and reading it threw a `ClassCastException`.
+- New `VDomException`, thrown when XML can't be processed. Before, parse and transformer failures threw a bare
+  `RuntimeException`, and XPath failures threw an `IllegalStateException`. Code catching `RuntimeException` still
+  works, but code catching `IllegalStateException` around `xPath(..)` or `VXPath.compile(..)` must catch
+  `VDomException` instead.
+- `VElement#xPath` is no longer deprecated, since it's the only way to run a relative query from an element. It
+  now takes `String.format` arguments too.
+- `child(..)` and `children(..)` accept slash-separated paths, as `get(..)` does.
+- New `addSiblingBefore(name)` and `addSiblingAfter(name)`. `addSibling(name)` is deprecated, as its name doesn't say
+  where the sibling goes (before). Adding a sibling to the root element throws an `IllegalStateException`.
+- New `exists()`. `exist()` is deprecated.
+- New `parse(String, DocumentBuilder)` and `parse(Path, DocumentBuilder)`, so a custom builder works with every
+  source.
 - No more raw types in the API:
   - `VElement.of(parent, element)` returns a `VElement<P>`.
   - `apply(..)` passes the element with its type, so `__` is usable inside the consumer.
   - The predicates of `child(..)` and `children(..)` accept supertypes, such as `Predicate<VElement<?>>`.
-  - The deprecated `VElement#xPath` returns a `List<VElement<Void>>`. Code that stores the result in a raw
+  - `VElement#xPath` returns a `List<VElement<Void>>`. Code that stores the result in a raw
     `List<VElement>` must change that declaration.
 - `attr(name)` returns `null` for a missing attribute, instead of `""`.
 - `remove()` works on the root element.

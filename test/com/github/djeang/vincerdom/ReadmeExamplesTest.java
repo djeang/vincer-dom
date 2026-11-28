@@ -107,7 +107,7 @@ class ReadmeExamplesTest {
 
         assertNull(url);
         assertEquals("3.8.1", junit.get("version").text());
-        assertFalse(doc.root().get("distributionManagement").exist());
+        assertFalse(doc.root().get("distributionManagement").exists());
     }
 
     // ------------------------------------------------------------------ Create

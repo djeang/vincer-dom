@@ -19,7 +19,7 @@ class VElementBehaviorTest {
         VDocument doc = doc("<root/>");
         VElement<?> missing = doc.root().get("a").get("b").get("c");
 
-        assertFalse(missing.exist());
+        assertFalse(missing.exists());
         assertNull(missing.text());
         assertNull(missing.tagName());
         assertNull(missing.getW3cElement());
@@ -31,7 +31,7 @@ class VElementBehaviorTest {
     @Test
     void get_missingPath_doesNotModifyDocument() {
         VDocument doc = doc("<root/>");
-        assertFalse(doc.root().get("a/b/c").exist());
+        assertFalse(doc.root().get("a/b/c").exists());
         assertEquals(0, doc.root().children().size());
     }
 
@@ -89,7 +89,7 @@ class VElementBehaviorTest {
         org.w3c.dom.Document empty = javax.xml.parsers.DocumentBuilderFactory.newInstance()
                 .newDocumentBuilder().newDocument();
         VElement<VDocument> root = VDocument.of(empty).root();
-        assertFalse(root.exist());
+        assertFalse(root.exists());
         assertThrows(IllegalStateException.class, root::make);
     }
 
@@ -101,7 +101,7 @@ class VElementBehaviorTest {
         assertThrows(IllegalStateException.class, () -> missing.attr("a", "b"));
         assertThrows(IllegalStateException.class, () -> missing.removeAttr("a"));
         assertThrows(IllegalStateException.class, () -> missing.add("child"));
-        assertThrows(IllegalStateException.class, () -> missing.addSibling("sibling"));
+        assertThrows(IllegalStateException.class, () -> missing.addSiblingBefore("sibling"));
         assertThrows(IllegalStateException.class, missing::remove);
         assertThrows(IllegalStateException.class, () -> missing.apply(el -> {}));
     }
@@ -144,7 +144,7 @@ class VElementBehaviorTest {
 
         assertSame(to, added.__);
         assertEquals("x", doc.root().get("to/item").text());
-        assertFalse(doc.root().get("from/item").exist());
+        assertFalse(doc.root().get("from/item").exists());
     }
 
     @Test
@@ -159,7 +159,7 @@ class VElementBehaviorTest {
         assertSame(target.getW3cDocument(), added.getW3cElement().getOwnerDocument());
         assertEquals("1", target.root().get("item").attr("a"));
         assertEquals("s", target.root().get("item/sub").text());
-        assertTrue(source.root().get("item").exist());
+        assertTrue(source.root().get("item").exists());
     }
 
     @Test
@@ -170,10 +170,10 @@ class VElementBehaviorTest {
     }
 
     @Test
-    void addSibling_insertsBefore() {
+    void addSiblingBefore_insertsBefore() {
         VDocument doc = doc("<root><b/></root>");
         VElement<VDocument> root = doc.root();
-        VElement<VElement<VDocument>> a = root.get("b").addSibling("a");
+        VElement<VElement<VDocument>> a = root.get("b").addSiblingBefore("a");
         assertEquals("a", a.tagName());
         assertSame(root, a.__);
         List<VElement<Void>> children = root.children();
@@ -225,15 +225,14 @@ class VElementBehaviorTest {
     // ---------------------------------------------------------------- misc
 
     @Test
-    @SuppressWarnings("deprecation")
-    void deprecatedXPath_relativeToElement() {
+    void xPath_relativeToElement() {
         VElement<VDocument> root = doc("<root><a><b>1</b><b>2</b></a><b>3</b></root>").root();
         List<VElement<Void>> bs = root.get("a").xPath("b");
         assertEquals(2, bs.size());
         assertEquals("1", bs.get(0).text());
         assertTrue(root.get("a").xPath("b/text()").isEmpty());
         assertTrue(root.get("missing").xPath("b").isEmpty());
-        assertThrows(IllegalStateException.class,
+        assertThrows(VDomException.class,
                 () -> root.xPath(VXPath.compile("unknownFn(.)")));
     }
 
@@ -241,7 +240,7 @@ class VElementBehaviorTest {
     void apply_runsConsumerAndReturnsThis() {
         VElement<VDocument> root = doc("<root/>").root();
         assertSame(root, root.apply(el -> el.add("a")));
-        assertTrue(root.get("a").exist());
+        assertTrue(root.get("a").exists());
     }
 
     @Test
