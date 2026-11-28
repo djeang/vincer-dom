@@ -48,6 +48,9 @@ Important semantics in `VElement`:
 - `xPath(...)` ignores matching nodes that are not elements (attributes, texts).
 - `VElement#xPath` is deprecated in favor of `VDocument#xPath`.
 
-Coverage: JeKa's JaCoCo plugin can't be used, because it requires forked tests and they can't run on the Java 8 target. Measure coverage with IntelliJ's coverage runner on the "All in vincer-dom" JUnit configuration (build the project in the IDE first).
+Coverage: the JaCoCo plugin only instruments forked tests, and JeKa refuses to fork tests on a Java 8 target. Override the target to 21 for the coverage run only (report in `jeka-output/jacoco/`):
+```shell
+./jeka -cp=dev.jeka:jacoco-plugin jacoco: project: javaVersion=21 test.fork=true test
+```
 
 Code examples in `README.md` are mirrored by tests (`EditTest`, `DocSamples`). Keep the two in sync when the API changes.
