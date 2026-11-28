@@ -73,9 +73,12 @@ public final class VElement<P> {
 
     /**
      * Returns the value of the specified attribute on this element. Returns <code>null</code> if no such
-     * attribute exists.
+     * attribute exists or if the underlying element does not exist.
      */
     public String attr(String name) {
+        if (!exist() || !w3cElement.hasAttribute(name)) {
+            return null;
+        }
         return w3cElement.getAttribute(name);
     }
 
@@ -135,41 +138,46 @@ public final class VElement<P> {
 
     /**
      * Adds the specified {@code VElement} as a child to the current element.
-     * If the source element comes from a different document, it is cloned and adopted into the current document
-     * before being added as a child.
+     * If the source element comes from a different document, it is copied into the current document
+     * before being added as a child, and the source is left unchanged. Otherwise, the source element is moved.
      *
      * @param source the {@code VElement} to be added as a child to the current element
      * @return the newly added {@code VElement} wrapped in its updated parent context
      */
     public VElement<VElement<P>> add(VElement<?> source) {
+        assertExist();
         source.assertExist();
-        VElement<?> attachedSource = source;
-        if (source.w3cElement.getOwnerDocument() != this.w3cElement.getOwnerDocument()) {
-            Element cloned = (Element) source.w3cElement.cloneNode(true);
-            w3cElement.getOwnerDocument().adoptNode(cloned);
-            attachedSource = new VElement<>(this, cloned);
+        Element element = source.w3cElement;
+        if (element.getOwnerDocument() != this.w3cElement.getOwnerDocument()) {
+            element = (Element) w3cElement.getOwnerDocument().importNode(element, true);
         }
-        w3cElement.appendChild(attachedSource.getW3cElement());
-        return (VElement<VElement<P>>) attachedSource;
+        w3cElement.appendChild(element);
+        return new VElement<>(this, element);
     }
 
     /**
      * Returns the first child element of the underlying element having the specified name. <p>
-     * If no such element exist, this method returns a proxy element that let creation possible afterward.
+     * The name can be a path of slash-separated names (e.g. {@code "build/plugins/plugin"}).
+     * If no such element exist, this method returns a proxy element that let creation possible afterward,
+     * using {@link #make()}. This method never modifies the document.
      */
     public VElement<VElement<P>> get(String name) {
         if (name.contains("/")) {
             String firstSegment = name.substring(0, name.indexOf('/'));
             String lastSegment = name.substring(name.indexOf('/') + 1);
-            VElement firstEl = get(firstSegment);
-            return firstEl.get(lastSegment);
+            VElement<?> target = get(firstSegment).get(lastSegment);
+
+            // Re-parent the target, so that '__' returns this element and not the intermediate one.
+            if (target.exist()) {
+                return new VElement<>(this, target.w3cElement);
+            }
+            return new VElement<>(this, target.proxyElement.parent, target.proxyElement.name);
         }
-        if (!exist()) {  // If this element does not exist, it creates the proxy on the child element
-            return ElementProxy.of(this, name).create();
-        }
-        VElement child = this.child(name);
-        if (child != null) {
-            return child;
+        if (exist()) {
+            Element child = firstChildElement(name);
+            if (child != null) {
+                return new VElement<>(this, child);
+            }
         }
         return new VElement<>(this, this, name);
     }
@@ -238,6 +246,9 @@ public final class VElement<P> {
      */
     @Deprecated
     public List<VElement> xPath(XPathExpression xPathExpression) {
+        if (!exist()) {
+            return Collections.emptyList();
+        }
         List<VElement<VElement<P>>> result = new LinkedList<>();
         final NodeList nodeList;
         try {
@@ -246,8 +257,10 @@ public final class VElement<P> {
             throw new IllegalStateException("Error when evaluating xPath expression " + xPathExpression, e);
         }
         for (int i = 0; i < nodeList.getLength(); i++) {
-            VElement el = new VElement(this, (Element) nodeList.item(i));
-            result.add(el);
+            Node node = nodeList.item(i);
+            if (node instanceof Element) {
+                result.add(new VElement<>(this, (Element) node));
+            }
         }
         return Collections.unmodifiableList(result);
     }
@@ -281,8 +294,10 @@ public final class VElement<P> {
      */
     public VElement<P> remove() {
         assertExist();
-        Element parent = (Element) w3cElement.getParentNode();
-        parent.removeChild(w3cElement);
+        Node parent = w3cElement.getParentNode();
+        if (parent != null) {
+            parent.removeChild(w3cElement);
+        }
         return this;
     }
 
@@ -308,10 +323,24 @@ public final class VElement<P> {
      */
     public VElement<P> make() {
         if (!exist()) {
+            if (proxyElement == null) {
+                throw new IllegalStateException("Element " + this + " cannot be created as it has no parent.");
+            }
             this.w3cElement = proxyElement.create().w3cElement;
             this.proxyElement = null;
         }
         return this;
+    }
+
+    private Element firstChildElement(String name) {
+        NodeList nodeList = w3cElement.getChildNodes();
+        for (int i = 0; i < nodeList.getLength(); i++) {
+            Node node = nodeList.item(i);
+            if (node instanceof Element && name.equals(((Element) node).getTagName())) {
+                return (Element) node;
+            }
+        }
+        return null;
     }
 
     private void assertExist() {
@@ -324,6 +353,9 @@ public final class VElement<P> {
     private String getName() {
         if (exist()) {
             return w3cElement.getNodeName();
+        }
+        if (proxyElement == null) {
+            return "<none>";
         }
         return proxyElement.name;
     }
@@ -353,6 +385,10 @@ public final class VElement<P> {
 
         VElement create() {
             parent.make();
+            VElement existing = parent.get(name);  // may have been created by another proxy meanwhile
+            if (existing.exist()) {
+                return existing;
+            }
             return parent.add(name);
         }
 

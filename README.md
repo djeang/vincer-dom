@@ -51,7 +51,7 @@ public class EditTest {
 
     private void removeTests(VElement<?> dependencies) {
         dependencies.children("dependency").stream()
-            .filter(dependency -> "test".equals(dependency.get("scope").getText()))
+            .filter(dependency -> "test".equals(dependency.get("scope").text()))
             .forEach(VElement::remove);
     }
 }

@@ -57,7 +57,7 @@ class VElementTest {
         VElement firstPlugin = DocSamples.pomSample().root().get("build/plugins/plugin");
 
         VDocument newPom = VDocument.of("project");
-        newPom.root().get("build/pluginManagement").add(firstPlugin);
+        newPom.root().get("build/pluginManagement").make().add(firstPlugin);
         Assertions.assertEquals("org.apache.maven.plugins",
                 newPom.root().get("build/pluginManagement/plugin/groupId").text());
 

@@ -2,6 +2,7 @@ package com.github.djeang.vincerdom;
 
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
+import org.w3c.dom.Node;
 import org.w3c.dom.NodeList;
 import org.xml.sax.SAXException;
 
@@ -119,7 +120,7 @@ public final class VDocument {
     }
 
     /**
-     * Returns thd underlying w3c {@link Document}.
+     * Returns the underlying w3c {@link Document}.
      */
     public Document getW3cDocument() {
         return w3cDocument;
@@ -172,11 +173,14 @@ public final class VDocument {
         transformer.setOutputProperty(OutputKeys.ENCODING, "UTF-8");
         transformer.setOutputProperty("{http://xml.apache.org/xslt}indent-amount", "4");
         transformerConfigurer.accept(transformer);
+        Writer writer = new OutputStreamWriter(out, StandardCharsets.UTF_8);
         try {
-            transformer.transform(new DOMSource(w3cDocument),
-                    new StreamResult(new OutputStreamWriter(out, StandardCharsets.UTF_8)));
+            transformer.transform(new DOMSource(w3cDocument), new StreamResult(writer));
+            writer.flush();
         } catch (TransformerException e) {
             throw new RuntimeException(e);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
         }
     }
 
@@ -189,13 +193,11 @@ public final class VDocument {
      * @throws UncheckedIOException if an I/O error occurs while writing to the file.
      */
     public void save(Path outputFile, OpenOption... openOptions) {
-        OutputStream out = null;
-        try {
-            out = Files.newOutputStream(outputFile, openOptions);
+        try (OutputStream out = Files.newOutputStream(outputFile, openOptions)) {
+            print(out);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
-        print(out);
     }
 
     /**
@@ -215,6 +217,7 @@ public final class VDocument {
 
     /**
      * Returns an unmodifiable list of elements matching the specified xPath expression.
+     * Matching nodes that are not elements (attributes, texts...) are ignored.
      */
     public List<VElement<Void>> xPath(XPathExpression xPathExpression) {
         List<VElement<Void>> result = new LinkedList<>();
@@ -225,8 +228,10 @@ public final class VDocument {
             throw new IllegalStateException("Error when evaluating xPath expression " + xPathExpression, e);
         }
         for (int i = 0; i < nodeList.getLength(); i++) {
-            VElement<Void> el = new VElement(this, (Element) nodeList.item(i));
-            result.add(el);
+            Node node = nodeList.item(i);
+            if (node instanceof Element) {
+                result.add(new VElement(this, (Element) node));
+            }
         }
         return Collections.unmodifiableList(result);
     }
