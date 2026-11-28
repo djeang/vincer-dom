@@ -161,17 +161,19 @@ String artifactId = testDeps.get(0).get("artifactId").text();    // "junit"
 
 | `VDocument`                                   | `VElement`                                                 |
 |-----------------------------------------------|------------------------------------------------------------|
-| `of(rootName)`, `of(w3cDocument)`             | `get(name)`, `child(name[, predicate])`, `children([name[, predicate]])` |
-| `parse(String \| InputStream \| Path [, builder])` | `add(name)`, `add(otherElement)`, `addSiblingBefore(name)`, `addSiblingAfter(name)`, `remove()` |
-| `root()`                                      | `text()`, `text(value)`, `attr(name)`, `attr(name, value)`, `removeAttr(name)` |
-| `xPath(expression, args...)`                  | `xPath(expression, args...)`, `exists()`, `make()`, `apply(consumer)`, `tagName()` |
-| `print(out)`, `printAsString()`, `save([path])` | `getW3cElement()`, `__`                                  |
+| `of(rootName)`, `of(w3cDocument)`             | Navigate: `get(name)`, `child(name[, predicate])`, `children([name[, predicate]])`, `parent()`, `xPath(expression, args...)` |
+| `parse(String \| InputStream \| Path [, builder])` | Add: `add(name)`, `add(name, index)`, `addFirst(name)`, `add(otherElement)`, `addSiblingBefore(name)`, `addSiblingAfter(name)`, `addComment(text)`, `addCData(data)` |
+| `root()`                                      | Remove: `remove()`, `removeChildren([name])` |
+| `xPath(expression, args...)`                  | Content: `text()`, `text(value)`, `tagName()` |
+| `print(out \| writer)`, `printAsString()`, `save([path])`, `toString()` | Attributes: `attr(name)`, `attr(name, value)`, `attrs()`, `hasAttr(name)`, `removeAttr(name)` |
+| `getW3cDocument()`                            | Other: `exists()`, `make()`, `apply(consumer)`, `getW3cElement()`, `__` |
 
 `save()` without a path writes back to the file the document was parsed from. `print` and `printAsString` take an
 optional `Consumer<Transformer>` to change the output settings, which default to UTF-8 with 4-space indentation.
 A parsed document is re-indented consistently rather than having indentation stacked on its existing indentation. Set
 `OutputKeys.INDENT` to `no` to keep the original formatting.
-`add(otherElement)` moves an element within its document, or copies it from another document.
+`add(otherElement)` moves an element within its document, or copies it from another document. In `add(name, index)`,
+the index counts child elements only, ignoring texts and comments.
 
 ### Errors
 
@@ -214,6 +216,14 @@ These changes are not released yet.
 - New `exists()`. `exist()` is deprecated.
 - New `parse(String, DocumentBuilder)` and `parse(Path, DocumentBuilder)`, so a custom builder works with every
   source.
+- New methods:
+  - `attrs()` returns all attributes as a map, and `hasAttr(name)` tells whether one exists, even if empty.
+  - `add(name, index)` and `addFirst(name)` insert a child element at a given position.
+  - `removeChildren()` empties an element, and `removeChildren(name)` removes the child elements of that name.
+  - `parent()` returns the parent element. Unlike `__`, it works on elements found by `children(..)` or `xPath(..)`.
+  - `addComment(text)` and `addCData(data)` append a comment or a CDATA section.
+  - `VDocument#print(Writer)`, and `VDocument#toString()`, which returns the XML.
+- The jar declares `Automatic-Module-Name: com.github.djeang.vincerdom` for module-path users.
 - No more raw types in the API:
   - `VElement.of(parent, element)` returns a `VElement<P>`.
   - `apply(..)` passes the element with its type, so `__` is usable inside the consumer.

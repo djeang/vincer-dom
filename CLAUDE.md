@@ -23,6 +23,7 @@ All build configuration lives in `jeka.properties`:
 - `@project.test.fork=false`: tests run inside the JeKa JVM.
 - `@project.layout.style=SIMPLE` with `mixSourcesAndResources=true`: sources in `src/`, tests in `test/`, and resources (e.g. `test/.../sample-pom.xml`) sit next to the Java files.
 - `@project.gitVersioning.enable=true`: the version comes from the Git tag, otherwise it is a SNAPSHOT.
+- `@moduleName=on` activates `jeka-src/ModuleNameKBean.java`, which adds `Automatic-Module-Name` to the jar manifest through `project.pack.manifestCustomizer` (`getManifest()` returns a fresh copy, so changes to it are lost). `jeka-src/Script.java` and `key.txt` are local, gitignored files: CI only sees `ModuleNameKBean`.
 
 ## Release
 

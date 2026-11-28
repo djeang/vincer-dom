@@ -227,6 +227,29 @@ public final class VDocument {
         transform(new StreamResult(out), transformerConfigurer);
     }
 
+    /**
+     * Same as {@link #print(OutputStream)}, writing characters to the specified writer. The writer is not closed.
+     */
+    public void print(Writer writer) {
+        print(writer, configurer -> {});
+    }
+
+    /**
+     * Same as {@link #print(OutputStream, Consumer)}, writing characters to the specified writer: the configured
+     * encoding only appears in the XML declaration. The writer is not closed.
+     */
+    public void print(Writer writer, Consumer<Transformer> transformerConfigurer) {
+        transform(new StreamResult(writer), transformerConfigurer);
+    }
+
+    /**
+     * Returns the XML content of this document, as {@link #printAsString()} does.
+     */
+    @Override
+    public String toString() {
+        return printAsString();
+    }
+
     private void transform(StreamResult result, Consumer<Transformer> transformerConfigurer) {
         TransformerFactory tf = TransformerFactory.newInstance();
         final Transformer transformer;

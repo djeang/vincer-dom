@@ -34,6 +34,8 @@ IDE setup, if you don't use the [JeKa plugin for IntelliJ](https://plugins.jetbr
 - `@project.layout.style=SIMPLE`: sources in `src`, tests in `test`, and resources next to the sources.
 - `@project.gitVersioning.enable=true`: the version comes from the Git tag, or is a SNAPSHOT.
 - `jeka.classpath=dev.jeka:centralportal-plugin` and `@maven.pub.metadata.*`: the Maven Central publication.
+- `@moduleName=on`: activates [ModuleNameKBean](jeka-src/ModuleNameKBean.java), which adds an `Automatic-Module-Name`
+  to the jar manifest. The library targets Java 8, so it can't have a `module-info`.
 
 Test dependencies are declared in [jeka.project.deps](jeka.project.deps).
 

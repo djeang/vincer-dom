@@ -1,15 +1,20 @@
 package com.github.djeang.vincerdom;
 
+import org.w3c.dom.Attr;
 import org.w3c.dom.Element;
+import org.w3c.dom.NamedNodeMap;
 import org.w3c.dom.Node;
 import org.w3c.dom.NodeList;
 
 import javax.xml.xpath.XPathConstants;
 import javax.xml.xpath.XPathExpression;
 import javax.xml.xpath.XPathExpressionException;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
@@ -100,6 +105,31 @@ public final class VElement<P> {
     }
 
     /**
+     * Returns an unmodifiable snapshot of the attributes of this element, as name/value pairs.
+     * Returns an empty map if the underlying element does not exist.
+     */
+    public Map<String, String> attrs() {
+        if (!exists()) {
+            return Collections.emptyMap();
+        }
+        NamedNodeMap attributes = w3cElement.getAttributes();
+        Map<String, String> result = new LinkedHashMap<>();
+        for (int i = 0; i < attributes.getLength(); i++) {
+            Attr attr = (Attr) attributes.item(i);
+            result.put(attr.getName(), attr.getValue());
+        }
+        return Collections.unmodifiableMap(result);
+    }
+
+    /**
+     * Returns <code>true</code> if this element has an attribute of the specified name, even an empty one.
+     * Returns <code>false</code> if the underlying element does not exist.
+     */
+    public boolean hasAttr(String name) {
+        return exists() && w3cElement.hasAttribute(name);
+    }
+
+    /**
      * Sets the specified text on the underlying element.
      * @throws IllegalStateException if the underlying element does not exist.
      */
@@ -160,6 +190,103 @@ public final class VElement<P> {
         }
         w3cElement.appendChild(element);
         return new VElement<>(this, element);
+    }
+
+    /**
+     * Inserts a child element of the specified name at the specified position, and returns it.
+     * The position counts child elements only, ignoring texts and comments: {@code 0} inserts before the first
+     * child element, and the number of child elements appends at the end.
+     *
+     * @throws IndexOutOfBoundsException if index is negative or greater than the number of child elements.
+     * @throws IllegalStateException if the underlying element does not exist.
+     */
+    public VElement<VElement<P>> add(String name, int index) {
+        assertExist();
+        List<Element> elements = childElements();
+        if (index < 0 || index > elements.size()) {
+            throw new IndexOutOfBoundsException("Index " + index + " is out of [0, " + elements.size()
+                    + "] for the child elements of " + this);
+        }
+        Element newElement = w3cElement.getOwnerDocument().createElement(name);
+        if (index == elements.size()) {
+            w3cElement.appendChild(newElement);
+        } else {
+            w3cElement.insertBefore(newElement, elements.get(index));
+        }
+        return new VElement<>(this, newElement);
+    }
+
+    /**
+     * Inserts a child element of the specified name before the first child element, and returns it.
+     * Same as {@code add(name, 0)}.
+     *
+     * @throws IllegalStateException if the underlying element does not exist.
+     */
+    public VElement<VElement<P>> addFirst(String name) {
+        return add(name, 0);
+    }
+
+    /**
+     * Appends a comment to the children of this element.
+     *
+     * @throws IllegalStateException if the underlying element does not exist.
+     */
+    public VElement<P> addComment(String comment) {
+        assertExist();
+        w3cElement.appendChild(w3cElement.getOwnerDocument().createComment(comment));
+        return this;
+    }
+
+    /**
+     * Appends a CDATA section to the children of this element. Its content is written as is, without escaping.
+     *
+     * @throws IllegalStateException if the underlying element does not exist.
+     */
+    public VElement<P> addCData(String data) {
+        assertExist();
+        w3cElement.appendChild(w3cElement.getOwnerDocument().createCDATASection(data));
+        return this;
+    }
+
+    /**
+     * Removes all the content of this element: child elements, texts, comments... Attributes are kept.
+     *
+     * @throws IllegalStateException if the underlying element does not exist.
+     */
+    public VElement<P> removeChildren() {
+        assertExist();
+        while (w3cElement.getFirstChild() != null) {
+            w3cElement.removeChild(w3cElement.getFirstChild());
+        }
+        return this;
+    }
+
+    /**
+     * Removes the child elements of the specified name.
+     *
+     * @throws IllegalStateException if the underlying element does not exist.
+     */
+    public VElement<P> removeChildren(String name) {
+        assertExist();
+        for (Element child : childElements()) {
+            if (name.equals(child.getTagName())) {
+                w3cElement.removeChild(child);
+            }
+        }
+        return this;
+    }
+
+    /**
+     * Returns the parent element of this one, out of the chain (its {@link #__} is {@code null}).
+     * Unlike {@link #__}, this works on any element, including those returned by {@link #children()} or
+     * {@link #xPath(String)}. Returns {@code null} for the root element, a removed element, or an element
+     * that does not exist.
+     */
+    public VElement<Void> parent() {
+        if (!exists() || !(w3cElement.getParentNode() instanceof Element)) {
+            return null;
+        }
+        return VElement.of((Element) w3cElement.getParentNode());
     }
 
     /**
@@ -400,6 +527,16 @@ public final class VElement<P> {
             this.proxyElement = null;
         }
         return this;
+    }
+
+    private List<Element> childElements() {
+        List<Element> result = new ArrayList<>();
+        for (Node node = w3cElement.getFirstChild(); node != null; node = node.getNextSibling()) {
+            if (node instanceof Element) {
+                result.add((Element) node);
+            }
+        }
+        return result;
     }
 
     private Element firstChildElement(String name) {
