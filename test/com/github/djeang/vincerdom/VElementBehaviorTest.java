@@ -228,7 +228,7 @@ class VElementBehaviorTest {
     @SuppressWarnings("deprecation")
     void deprecatedXPath_relativeToElement() {
         VElement<VDocument> root = doc("<root><a><b>1</b><b>2</b></a><b>3</b></root>").root();
-        List<VElement> bs = root.get("a").xPath("b");
+        List<VElement<Void>> bs = root.get("a").xPath("b");
         assertEquals(2, bs.size());
         assertEquals("1", bs.get(0).text());
         assertTrue(root.get("a").xPath("b/text()").isEmpty());

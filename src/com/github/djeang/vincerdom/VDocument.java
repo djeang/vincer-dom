@@ -291,6 +291,7 @@ public final class VDocument {
     /**
      * Returns an unmodifiable list of elements matching the specified xPath expression.
      * Matching nodes that are not elements (attributes, texts...) are ignored.
+     * The returned elements are out of the chain: their {@code __} is {@code null}.
      */
     public List<VElement<Void>> xPath(XPathExpression xPathExpression) {
         List<VElement<Void>> result = new LinkedList<>();
@@ -303,7 +304,7 @@ public final class VDocument {
         for (int i = 0; i < nodeList.getLength(); i++) {
             Node node = nodeList.item(i);
             if (node instanceof Element) {
-                result.add(new VElement(this, (Element) node));
+                result.add(VElement.of((Element) node));
             }
         }
         return Collections.unmodifiableList(result);

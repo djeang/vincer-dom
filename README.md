@@ -77,6 +77,10 @@ returns the parent, so a chain can climb back up and continue elsewhere in the t
 The type parameter of `VElement<P>` records the parent's type. That way the compiler knows that `.__` on a root
 element returns the `VDocument`.
 
+Elements found by `children(..)`, `child(..)` and `xPath(..)` aren't part of a chain. They are typed
+`VElement<Void>`, and their `__` is `null`. You can still chain *down* from them, as in
+`el.add("x").text("..").__`, which returns `el`.
+
 > Tip: in IntelliJ, `Tab` and `Shift+Tab` shift selected lines right and left, which helps keep the indentation of
 > a chain matching the tree.
 
@@ -184,6 +188,14 @@ These changes are not released yet.
 - **Behavior change**: `get(name)` on a missing element no longer creates elements as a side effect. Code relying on
   that, such as `root.get("missing").add("x")`, must now call `make()` first: `root.get("missing").make().add("x")`.
 - `__` now returns the right element after `get("a/b")` and `add(otherElement)`.
+- `__` is `null` on elements found by `children(..)`, `child(..)` and `xPath(..)`, as their `VElement<Void>` type
+  says. Before, it held an element or the document, and reading it threw a `ClassCastException`.
+- No more raw types in the API:
+  - `VElement.of(parent, element)` returns a `VElement<P>`.
+  - `apply(..)` passes the element with its type, so `__` is usable inside the consumer.
+  - The predicates of `child(..)` and `children(..)` accept supertypes, such as `Predicate<VElement<?>>`.
+  - The deprecated `VElement#xPath` returns a `List<VElement<Void>>`. Code that stores the result in a raw
+    `List<VElement>` must change that declaration.
 - `attr(name)` returns `null` for a missing attribute, instead of `""`.
 - `remove()` works on the root element.
 - `save(path)` closes the file it writes.

@@ -18,12 +18,19 @@ import java.util.stream.Collectors;
  * Wrapper for {@link org.w3c.dom.Element} offering a Parent-Chaining fluent interface. <p>
  * The underlying element may exist or not. If the underlying element does not exist,
  * a proxy element is used in place but write methods are disabled. The concrete w3c element
- * can be created afterward using the {@link #make()} method.
+ * can be created afterward using the {@link #make()} method. <p>
+ * The type parameter is the type of {@link #__}, the element or document to go back to in a chain.
+ * Elements obtained out of a chain, by {@link #children()}, {@link #child(String)}, {@link VDocument#xPath(String, Object...)}
+ * or {@link #of(Element)}, are typed {@code VElement<Void>} and their {@code __} is {@code null}.
  *
  * @author Jerome Angibaud
  */
 public final class VElement<P> {
 
+    /**
+     * The element or document this element was reached from in a chain, or {@code null} for elements
+     * obtained out of a chain (typed {@code VElement<Void>}).
+     */
     public final P __;
 
     private Element w3cElement;
@@ -44,14 +51,14 @@ public final class VElement<P> {
      * Creates a VElement wrapping the specified element.
      */
     public static VElement<Void> of(Element element) {
-        return new VElement(null, element);
+        return new VElement<>(null, element);
     }
 
     /**
      * Creates a VElement wrapping the specified parent and element.
      */
-    public static <P> VElement of(P parent, Element element) {
-        return new VElement(parent, element);
+    public static <P> VElement<P> of(P parent, Element element) {
+        return new VElement<>(parent, element);
     }
 
     /**
@@ -186,7 +193,7 @@ public final class VElement<P> {
      * Returns an unmodifiable list of the child elements having the specified name and verifying the specified predicate.
      * Returns an empty list if the underlying element does not exist.
      */
-    public List<VElement<Void>> children(String name, Predicate<VElement<Void>> predicate) {
+    public List<VElement<Void>> children(String name, Predicate<? super VElement<Void>> predicate) {
         return children().stream()
                 .filter(element -> name.equals(element.tagName()))
                 .filter(predicate)
@@ -204,6 +211,7 @@ public final class VElement<P> {
     /**
      * Returns an unmodifiable list of the child elements of this element.
      * If the element does not exist, this method returns an empty list.
+     * The returned elements are out of the chain: their {@link #__} is {@code null}.
      */
     public List<VElement<Void>> children() {
         if (!exist()) {
@@ -214,8 +222,7 @@ public final class VElement<P> {
         for (int i = 0; i < nodeList.getLength(); i++) {
             Node node = nodeList.item(i);
             if (node instanceof Element) {
-                VElement<Void> el = new VElement(this, (Element) nodeList.item(i));
-                result.add(el);
+                result.add(new VElement<>(null, (Element) node));
             }
         }
         return Collections.unmodifiableList(result);
@@ -225,7 +232,7 @@ public final class VElement<P> {
      * Returns the child first child of this element having the specified name and verifying the specified predicate.
      * Returns <code>null</null> if the underlying element does not exist or no such named child exists.
      */
-    public VElement<Void> child(String name, Predicate<VElement<Void>> predicate) {
+    public VElement<Void> child(String name, Predicate<? super VElement<Void>> predicate) {
         return children(name, predicate).stream().findFirst().orElse(null);
     }
 
@@ -245,11 +252,11 @@ public final class VElement<P> {
      * @deprecated Use {@link VDocument#xPath(XPathExpression)} instead
      */
     @Deprecated
-    public List<VElement> xPath(XPathExpression xPathExpression) {
+    public List<VElement<Void>> xPath(XPathExpression xPathExpression) {
         if (!exist()) {
             return Collections.emptyList();
         }
-        List<VElement<VElement<P>>> result = new LinkedList<>();
+        List<VElement<Void>> result = new LinkedList<>();
         final NodeList nodeList;
         try {
             nodeList = (NodeList) xPathExpression.evaluate(w3cElement, XPathConstants.NODESET);
@@ -259,7 +266,7 @@ public final class VElement<P> {
         for (int i = 0; i < nodeList.getLength(); i++) {
             Node node = nodeList.item(i);
             if (node instanceof Element) {
-                result.add(new VElement<>(this, (Element) node));
+                result.add(new VElement<>(null, (Element) node));
             }
         }
         return Collections.unmodifiableList(result);
@@ -271,7 +278,7 @@ public final class VElement<P> {
      * @deprecated Use {@link VDocument#xPath(String)} instead
      */
     @Deprecated
-    public List<VElement> xPath(String xPathExpression) {
+    public List<VElement<Void>> xPath(String xPathExpression) {
         XPathExpression compiledExpression = VXPath.compile(xPathExpression);
         return xPath(compiledExpression);
     }
@@ -304,7 +311,7 @@ public final class VElement<P> {
     /**
      * Runs the specified consumer with this element as argument.
      */
-    public VElement<P> apply(Consumer<VElement<?>> consumer) {
+    public VElement<P> apply(Consumer<? super VElement<P>> consumer) {
         assertExist();
         consumer.accept(this);
         return this;
@@ -350,22 +357,24 @@ public final class VElement<P> {
         }
     }
 
-    private String getName() {
+    /**
+     * Returns the path of this element from the document root, as <code>root/parent/element</code>.
+     */
+    @Override
+    public String toString() {
         if (exist()) {
-            return w3cElement.getNodeName();
+            return path(w3cElement);
         }
         if (proxyElement == null) {
             return "<none>";
         }
-        return proxyElement.name;
+        return proxyElement.parent + "/" + proxyElement.name;
     }
 
-    @Override
-    public String toString() {
-        if (this.__ == null || !(this.__ instanceof VElement))  {
-            return getName();
-        }
-        return this.__ + "/" + getName();
+    private static String path(Node node) {
+        Node parent = node.getParentNode();
+        String name = node.getNodeName();
+        return parent instanceof Element ? path(parent) + "/" + name : name;
     }
 
     private static class ElementProxy {
