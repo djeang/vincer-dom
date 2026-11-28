@@ -7,6 +7,7 @@ import org.w3c.dom.NamedNodeMap;
 import org.w3c.dom.Node;
 import org.w3c.dom.NodeList;
 
+import javax.xml.XMLConstants;
 import javax.xml.namespace.NamespaceContext;
 import javax.xml.xpath.XPathConstants;
 import javax.xml.xpath.XPathExpression;
@@ -76,12 +77,22 @@ public final class VElement<P> {
     }
 
     /**
-     * Adds the specified attribute name/value on the underlying element.
+     * Adds the specified attribute name/value on the underlying element, or replaces its value. <p>
+     * In a namespace-aware document, a prefixed name such as {@code "xsi:schemaLocation"} creates the attribute
+     * in the namespace bound to its prefix, so that XPath expressions match it. An unprefixed name has no
+     * namespace, as XML Namespaces defines. {@code "xmlns"} and {@code "xmlns:x"} declare namespaces,
+     * which elements created afterward can use.
+     *
      * @throws IllegalStateException if the underlying element does not exist.
+     * @throws IllegalArgumentException if, in a namespace-aware document, the prefix of the name is not bound.
      */
     public VElement<P> attr(String name, String value) {
         assertExist();
-        w3cElement.setAttribute(name, value);
+        if (w3cElement.getLocalName() == null) {   // not namespace-aware: names are plain strings
+            w3cElement.setAttribute(name, value);
+        } else {
+            w3cElement.setAttributeNS(attributeNamespace(w3cElement, name), name, value);
+        }
         return this;
     }
 
@@ -107,8 +118,10 @@ public final class VElement<P> {
     }
 
     /**
-     * Returns an unmodifiable snapshot of the attributes of this element, as name/value pairs.
-     * Returns an empty map if the underlying element does not exist.
+     * Returns an unmodifiable snapshot of the attributes of this element, as name/value pairs, in their
+     * qualified form (e.g. {@code "xsi:schemaLocation"}). Namespace declarations ({@code xmlns} and
+     * {@code xmlns:*}) are not attributes in the XML Namespaces sense and are left out; {@link #attr(String)}
+     * still reads them. Returns an empty map if the underlying element does not exist.
      */
     public Map<String, String> attrs() {
         if (!exists()) {
@@ -118,7 +131,9 @@ public final class VElement<P> {
         Map<String, String> result = new LinkedHashMap<>();
         for (int i = 0; i < attributes.getLength(); i++) {
             Attr attr = (Attr) attributes.item(i);
-            result.put(attr.getName(), attr.getValue());
+            if (!isNamespaceDeclaration(attr.getName())) {
+                result.put(attr.getName(), attr.getValue());
+            }
         }
         return Collections.unmodifiableMap(result);
     }
@@ -180,7 +195,9 @@ public final class VElement<P> {
     }
 
     /**
-     * Returns the text pof the underlying element. <code>null</code> if the underlying element does not exist.
+     * Returns the text of the underlying element: the concatenation of all its descendant texts and CDATA
+     * sections, in document order, without comments. For {@code <a>x<b>y</b></a>}, returns {@code "xy"}.
+     * Returns <code>null</code> if the underlying element does not exist.
      */
     public String text() {
         if (!exists()) {
@@ -571,13 +588,38 @@ public final class VElement<P> {
             return document.createElement(qualifiedName);
         }
         int colon = qualifiedName.indexOf(':');
-        String prefix = colon < 0 ? null : qualifiedName.substring(0, colon);
-        String namespaceUri = parent.lookupNamespaceURI(prefix);
-        if (prefix != null && namespaceUri == null) {
-            throw new IllegalArgumentException("Prefix '" + prefix + "' of '" + qualifiedName
-                    + "' is not bound to a namespace in " + path(parent));
-        }
+        String namespaceUri = colon < 0
+                ? parent.lookupNamespaceURI(null)    // unprefixed elements take the default namespace
+                : prefixNamespace(parent, qualifiedName.substring(0, colon), qualifiedName);
         return document.createElementNS(namespaceUri, qualifiedName);
+    }
+
+    private static String attributeNamespace(Element element, String qualifiedName) {
+        if (isNamespaceDeclaration(qualifiedName)) {
+            return XMLConstants.XMLNS_ATTRIBUTE_NS_URI;
+        }
+        int colon = qualifiedName.indexOf(':');
+        if (colon < 0) {
+            return null;    // unprefixed attributes have no namespace, whatever the default namespace
+        }
+        return prefixNamespace(element, qualifiedName.substring(0, colon), qualifiedName);
+    }
+
+    private static String prefixNamespace(Element element, String prefix, String qualifiedName) {
+        if (XMLConstants.XML_NS_PREFIX.equals(prefix)) {
+            return XMLConstants.XML_NS_URI;
+        }
+        String namespaceUri = element.lookupNamespaceURI(prefix);
+        if (namespaceUri == null) {
+            throw new IllegalArgumentException("Prefix '" + prefix + "' of '" + qualifiedName
+                    + "' is not bound to a namespace in " + path(element));
+        }
+        return namespaceUri;
+    }
+
+    private static boolean isNamespaceDeclaration(String attributeName) {
+        return attributeName.equals(XMLConstants.XMLNS_ATTRIBUTE)
+                || attributeName.startsWith(XMLConstants.XMLNS_ATTRIBUTE + ":");
     }
 
     private List<Element> childElements() {

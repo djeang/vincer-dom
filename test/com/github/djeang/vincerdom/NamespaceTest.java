@@ -224,6 +224,80 @@ class NamespaceTest {
         assertEquals(1, doc.xPath("/x:root/x:child").size(), "root prefix bound automatically");
     }
 
+    // ------------------------------------------------------------------ attributes
+
+    private static final String XSI = "http://www.w3.org/2001/XMLSchema-instance";
+
+    @Test
+    void attr_prefixed_isCreatedInItsNamespace() {
+        VDocument doc = nsParse(POM).bindNamespace("pom", POM_NS);
+        doc.root().attr("xsi:schemaLocation", POM_NS + " https://maven.apache.org/xsd/maven-4.0.0.xsd");
+        assertNotNull(doc.root().getW3cElement().getAttributeNodeNS(XSI, "schemaLocation"));
+        assertEquals(1, doc.xPath("/pom:project[@xsi:schemaLocation]").size(), "found without re-parsing");
+        assertTrue(doc.root().attr("xsi:schemaLocation").endsWith("maven-4.0.0.xsd"));
+        assertTrue(doc.root().hasAttr("xsi:schemaLocation"));
+    }
+
+    @Test
+    void attr_unprefixed_hasNoNamespace() {
+        VDocument doc = nsParse(POM).bindNamespace("pom", POM_NS);
+        doc.root().get("dependencies").attr("id", "1");
+        assertNotNull(doc.root().get("dependencies").getW3cElement().getAttributeNodeNS(null, "id"));
+        assertEquals(1, doc.xPath("//pom:dependencies[@id='1']").size());
+    }
+
+    @Test
+    void attr_overwritesExistingNamespacedAttribute() {
+        VDocument doc = nsParse("<r xmlns:x=\"urn:x\" x:a=\"1\"/>");
+        doc.root().attr("x:a", "2");
+        assertEquals("2", doc.root().attr("x:a"));
+        assertEquals(1, doc.root().attrs().size());
+    }
+
+    @Test
+    void attr_namespaceDeclaration_bindsPrefixForNewElements() {
+        VDocument doc = nsParse("<r/>");
+        doc.root().attr("xmlns:z", "urn:z").add("z:item");
+        assertEquals("urn:z", doc.root().get("z:item").namespaceUri());
+        assertTrue(compact(doc).contains("<r xmlns:z=\"urn:z\"><z:item/></r>"), compact(doc));
+    }
+
+    @Test
+    void attr_unboundPrefix_throwsIllegalArgument() {
+        VElement<VDocument> root = nsParse("<r/>").root();
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> root.attr("q:a", "1"));
+        assertTrue(e.getMessage().contains("'q'"), e.getMessage());
+    }
+
+    @Test
+    void attr_prefixed_inNonNamespaceAwareDocument_isKeptAsIs() {
+        VDocument doc = VDocument.parse("<r xmlns:q=\"urn:q\"/>");
+        doc.root().attr("q:a", "1");
+        assertEquals("1", doc.root().attr("q:a"));
+        assertTrue(compact(doc).contains("q:a=\"1\""), compact(doc));
+    }
+
+    @Test
+    void attr_undeclaredPrefix_inNonNamespaceAwareDocument_cantBePrinted() {
+        // JDK limitation: the transformer refuses attributes whose prefix is declared nowhere.
+        VDocument doc = VDocument.parse("<r/>");
+        doc.root().attr("q:a", "1");
+        assertEquals("1", doc.root().attr("q:a"));
+        assertThrows(VDomException.class, doc::printAsString);
+    }
+
+    @Test
+    void attrs_excludeNamespaceDeclarations() {
+        String xml = "<r xmlns=\"urn:d\" xmlns:x=\"urn:x\" id=\"1\" x:a=\"2\"/>";
+        for (VDocument doc : new VDocument[] {VDocument.parse(xml), nsParse(xml)}) {
+            java.util.Map<String, String> attrs = doc.root().attrs();
+            assertEquals(2, attrs.size(), attrs.toString());
+            assertEquals("1", attrs.get("id"));
+            assertEquals("2", attrs.get("x:a"));
+            assertEquals("urn:x", doc.root().attr("xmlns:x"), "declarations stay readable with attr(name)");
+        }
+    }
+
     // ------------------------------------------------------------------ names
 
     @Test

@@ -195,6 +195,8 @@ In a namespace-aware document:
 - Unprefixed XPath names only match elements without namespace, as XPath 1.0 defines.
 - New elements take the namespace in scope: the default one for `add("dependency")`, the bound one for
   `add("x:item")`. An unbound prefix throws an `IllegalArgumentException`.
+- `attr("xsi:schemaLocation", ..)` creates the attribute in the namespace of its prefix, so XPath matches it.
+  Unprefixed attributes have no namespace. `attr("xmlns:x", uri)` declares a namespace for elements added afterward.
 - `get`, `child` and `children` still match names as written in the document, prefix included.
 - `namespaceUri()` and `localName()` return an element's namespace and its name without prefix.
 
@@ -209,7 +211,7 @@ All exceptions are unchecked:
 | `VDomException`        | XML can't be processed: malformed document, invalid XPath expression, or a parser, XPath or transformer failure. The JAXP exception is the cause. |
 | `UncheckedIOException` | A file or stream can't be read or written.                                           |
 | `IllegalStateException`| The API is misused: modifying a missing element without `make()`, adding a sibling to the root element, `save()` on a document not parsed from a file, or `bindNamespace` on a document that isn't namespace-aware. |
-| `IllegalArgumentException` | A new element's prefix isn't bound to a namespace, in a namespace-aware document. |
+| `IllegalArgumentException` | A new element's or attribute's prefix isn't bound to a namespace, in a namespace-aware document. |
 
 ### Parsing untrusted XML
 
@@ -243,7 +245,8 @@ These changes are not released yet.
 - New `parse(String, DocumentBuilder)` and `parse(Path, DocumentBuilder)`, so a custom builder works with every
   source.
 - New methods:
-  - `attrs()` returns all attributes as a map, and `hasAttr(name)` tells whether one exists, even if empty.
+  - `attrs()` returns all attributes as a map, without namespace declarations (`xmlns`, `xmlns:*`), and
+    `hasAttr(name)` tells whether one exists, even if empty.
   - `add(name, index)` and `addFirst(name)` insert a child element at a given position.
   - `removeChildren()` empties an element, and `removeChildren(name)` removes the child elements of that name.
   - `parent()` returns the parent element. Unlike `__`, it works on elements found by `children(..)` or `xPath(..)`.

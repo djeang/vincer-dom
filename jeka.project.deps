@@ -4,7 +4,6 @@ org.junit:junit-bom:5.14.4@pom
 [test]
 org.junit.platform:junit-platform-launcher
 org.junit.jupiter:junit-jupiter
-org.jdom:jdom2:2.0.6.1
 
 
 

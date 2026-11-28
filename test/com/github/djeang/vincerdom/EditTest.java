@@ -7,6 +7,7 @@ import java.io.InputStream;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 
@@ -15,7 +16,12 @@ public class EditTest {
     @Test
     void editMavenPom() {
         InputStream is = EditTest.class.getResourceAsStream("sample-pom.xml");
-        VDocument.parse(is)
+        VDocument doc = VDocument.parse(is);
+        int dependencyCount = doc.root().children("dependencies/dependency").size();
+        int testDependencyCount = doc.xPath("/project/dependencies/dependency[scope='test']").size();
+        assertTrue(testDependencyCount > 0, "the sample must have test dependencies");
+
+        VDocument edited = doc
             .root()
                 .get("dependencies")
                     .add("dependency")
@@ -32,8 +38,17 @@ public class EditTest {
                     .get("repository")
                         .get("id").make().text("My repo id").__
                         .get("name").make().text("My repo name").__
-                        .get("url").make().text("http://myserver::8081").__.__.__.__
-            .print(System.out);
+                        .get("url").make().text("http://myserver::8081").__.__.__.__;
+        assertSame(doc, edited);
+
+        List<VElement<Void>> dependencies = doc.root().children("dependencies/dependency");
+        assertEquals(dependencyCount + 2 - testDependencyCount - 1, dependencies.size(),
+                "2 added, the test ones removed, including the added junit-jupiter-engine");
+        assertTrue(doc.xPath("/project/dependencies/dependency[scope='test']").isEmpty());
+        assertEquals("vincer-dom", dependencies.get(dependencies.size() - 1).get("artifactId").text());
+        assertEquals("My repo id", doc.root().get("distributionManagement/repository/id").text());
+        assertEquals("My repo name", doc.root().get("distributionManagement/repository/name").text());
+        assertEquals("http://myserver::8081", doc.root().get("distributionManagement/repository/url").text());
     }
 
     @Test

@@ -5,3 +5,6 @@
 /jeka-src/Script.java
 /jeka-output/
 /.jeka-work/
+
+# macOS Finder metadata
+.DS_Store

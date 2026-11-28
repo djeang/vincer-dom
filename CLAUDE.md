@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-Vincer-Dom is a small, dependency-free Java library (published as `com.github.djeang:vincer-dom` on Maven Central) that wraps `org.w3c.dom` with a fluent API based on the [Parent-Chaining pattern](https://github.com/djeang/parent-chaining/blob/master/readme.md). The library targets **Java 8** and must stay free of runtime dependencies. Test-only dependencies (JUnit 5, JDOM2 for comparison tests) are in `jeka.project.deps`.
+Vincer-Dom is a small, dependency-free Java library (published as `com.github.djeang:vincer-dom` on Maven Central) that wraps `org.w3c.dom` with a fluent API based on the [Parent-Chaining pattern](https://github.com/djeang/parent-chaining/blob/master/readme.md). The library targets **Java 8** and must stay free of runtime dependencies. Test-only dependencies (JUnit 5) are in `jeka.project.deps`.
 
 ## Build commands
 
@@ -24,6 +24,8 @@ All build configuration lives in `jeka.properties`:
 - `@project.layout.style=SIMPLE` with `mixSourcesAndResources=true`: sources in `src/`, tests in `test/`, and resources (e.g. `test/.../sample-pom.xml`) sit next to the Java files.
 - `@project.gitVersioning.enable=true`: the version comes from the Git tag, otherwise it is a SNAPSHOT.
 - `@moduleName=on` activates `jeka-src/ModuleNameKBean.java`, which adds `Automatic-Module-Name` to the jar manifest through `project.pack.manifestCustomizer` (`getManifest()` returns a fresh copy, so changes to it are lost). `jeka-src/Script.java` and `key.txt` are local, gitignored files: CI only sees `ModuleNameKBean`.
+
+Tests that pass in JeKa only prove Java 25: JeKa runs them in its own JVM, and the JDK's XML parser, XPath and transformer behave differently on 8. CI's `test-java-8` job reruns the compiled tests on Java 8 with the JUnit console launcher (command in CONTRIBUTING.md); do the same, or use IntelliJ's "All in vincer-dom" run configuration (module JDK 8), after changing XML handling.
 
 ## Release
 

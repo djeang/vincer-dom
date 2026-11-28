@@ -1,16 +1,36 @@
-# A push on master will build, test and publish Jeka on OSSRH.
-# Beside it will push the built documentation on the Jeka landing page.
-
-# If a tag is present on the last commit, Jeka will publish versioned artifacts according tag name on OSSRH public repo.
-# If no tag is present, the built artifacts will be published to OSSRH snapshot repository.
-# This logic is implemented within the Jeka build.
+# On each push and pull request: tests the library on Java 8, then builds it and publishes it to Maven Central.
+# Only tagged commits are published: an untagged commit gets a SNAPSHOT version, which the centralportal
+# plugin skips. This logic is implemented within the JeKa build.
 
 name: Java Build and Publish
 
 on: [push, pull_request]
 
 jobs:
+
+  # JeKa runs the tests in its own JVM (Java 25, see jeka.properties), while the library targets Java 8:
+  # this job runs the compiled tests on a Java 8 runtime too, as XML parsing, XPath and output differ between JDKs.
+  test-java-8:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+    - name: Compile, and test on the JeKa JDK
+      run: "./jeka project: test"
+    - uses: actions/setup-java@v5
+      with:
+        distribution: temurin
+        java-version: '8'
+    - name: Test on Java 8
+      # Keep the launcher version in line with the JUnit BOM of jeka.project.deps (5.14.x <-> 1.14.x).
+      run: |
+        curl -sSfL -o junit-console.jar \
+          https://repo1.maven.org/maven2/org/junit/platform/junit-platform-console-standalone/1.14.4/junit-platform-console-standalone-1.14.4.jar
+        java -version
+        java -jar junit-console.jar execute --disable-banner --details=summary --fail-if-no-tests \
+          --class-path jeka-output/classes:jeka-output/test-classes --scan-class-path
+
   build:
+    needs: test-java-8
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v7

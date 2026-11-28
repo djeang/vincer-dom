@@ -39,10 +39,22 @@ IDE setup, if you don't use the [JeKa plugin for IntelliJ](https://plugins.jetbr
 
 Test dependencies are declared in [jeka.project.deps](jeka.project.deps).
 
+### Testing on Java 8
+
+JeKa runs the tests in its own JVM, on Java 25, while the library targets Java 8. XML parsing, XPath and output
+behave differently between JDKs, so CI also runs the compiled tests on Java 8 (the `test-java-8` job of the
+[workflow](.github/workflows/main.yml)). To do the same locally, with a JDK 8 and the JUnit console launcher:
+```shell
+./jeka project: test
+java -jar junit-platform-console-standalone-1.14.4.jar execute --fail-if-no-tests \
+  --class-path jeka-output/classes:jeka-output/test-classes --scan-class-path
+```
+Keep the launcher version in line with the JUnit BOM of `jeka.project.deps`, in the workflow as well.
+
 ## Release (maintainers)
 
 Create a release on the project's GitHub page. The [GitHub action](.github/workflows/main.yml) runs
-`./jeka build centralportal: publish` on each push. It only publishes tagged commits: an untagged commit gets a
+`./jeka build centralportal: publish` on each push, once the tests pass on Java 8. It only publishes tagged commits: an untagged commit gets a
 SNAPSHOT version, which the plugin skips.
 
 The action reads the credentials from repository secrets:

@@ -58,6 +58,14 @@ class NewFeaturesTest {
         assertFalse(root.get("missing").hasAttr("a"));
     }
 
+    // ------------------------------------------------------------------ text
+
+    @Test
+    void text_concatenatesDescendantTextAndCData_butNotComments() {
+        VElement<VDocument> root = VDocument.parse("<r>a<b>b<c>c</c></b><!--no--><![CDATA[d]]></r>").root();
+        assertEquals("abcd", root.text());
+    }
+
     // ------------------------------------------------------------------ positional insertion
 
     @Test
