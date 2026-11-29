@@ -58,7 +58,7 @@ Important semantics in `VElement`:
 
 Coverage: the JaCoCo plugin only instruments forked tests, and JeKa refuses to fork tests on a Java 8 target. Override the target to 21 for the coverage run only (report in `jeka-output/jacoco/`):
 ```shell
-./jeka -cp=dev.jeka:jacoco-plugin jacoco: project: javaVersion=21 test.fork=true test
+./jeka jacoco: project: javaVersion=21 test.fork=true test
 ```
 
 `README.md` is for library users; build, coverage and release instructions for contributors live in `CONTRIBUTING.md`. Every code sample in `README.md` is copied verbatim from `ReadmeExamplesTest`, between `// README: begin <name>` / `end` markers, with its output asserted. When changing the README or the API, update both. Unreleased changes go in the README's "Changes since <last tag>" section.

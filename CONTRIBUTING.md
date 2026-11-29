@@ -18,7 +18,7 @@ it needs, so there is nothing to install.
 
 Coverage report, in `jeka-output/jacoco/`:
 ```shell
-./jeka -cp=dev.jeka:jacoco-plugin jacoco: project: javaVersion=21 test.fork=true test
+./jeka jacoco: project: javaVersion=21 test.fork=true test
 ```
 The JaCoCo plugin needs tests running in a separate JVM, which JeKa can't do on a Java 8 target. This command raises
 the target to Java 21 for that run only.
