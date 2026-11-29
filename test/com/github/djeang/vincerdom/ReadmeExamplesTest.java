@@ -55,7 +55,7 @@ class ReadmeExamplesTest {
                     .add("dependency")
                         .add("groupId").text("com.github.djeang").__
                         .add("artifactId").text("vincer-dom").__
-                        .add("version").text("1.7.1").__.__
+                        .add("version").text("2.0.0").__.__
                     .apply(this::removeTestDependencies).__
                 .get("distributionManagement")          // absent: returns a placeholder
                     .get("repository")

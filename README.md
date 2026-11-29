@@ -24,7 +24,7 @@ VDocument doc = VDocument.parse(Paths.get("pom.xml"))
             .add("dependency")
                 .add("groupId").text("com.github.djeang").__
                 .add("artifactId").text("vincer-dom").__
-                .add("version").text("1.7.1").__.__
+                .add("version").text("2.0.0").__.__
             .apply(this::removeTestDependencies).__
         .get("distributionManagement")          // absent: returns a placeholder
             .get("repository")
@@ -51,19 +51,19 @@ Maven:
 <dependency>
     <groupId>com.github.djeang</groupId>
     <artifactId>vincer-dom</artifactId>
-    <version>1.7.1</version>
+    <version>2.0.0</version>
 </dependency>
 ```
 
 Gradle:
 ```groovy
-implementation 'com.github.djeang:vincer-dom:1.7.1'
+implementation 'com.github.djeang:vincer-dom:2.0.0'
 ```
 
 JeKa, in `jeka.project.deps`:
 ```ini
 [compile]
-com.github.djeang:vincer-dom:1.7.1
+com.github.djeang:vincer-dom:2.0.0
 ```
 
 ## How it works
@@ -220,54 +220,62 @@ The `parse` methods don't load external entities or external DTDs, which protect
 entities still work. To parse a trusted document that needs external entities, pass your own builder to
 `parse(InputStream, DocumentBuilder)`, which uses it as is.
 
-## Changes since 1.7.1
+## What's new in 2.0.0
 
-These changes are not released yet.
+### Breaking changes
 
-- **Behavior change**: the `parse` methods no longer load external entities or external DTDs (see
-  [Parsing untrusted XML](#parsing-untrusted-xml)). Documents that need them must be parsed with
-  `parse(InputStream, DocumentBuilder)`.
-- **Behavior change**: `get(name)` on a missing element no longer creates elements as a side effect. Code relying on
-  that, such as `root.get("missing").add("x")`, must now call `make()` first: `root.get("missing").make().add("x")`.
-- `__` now returns the right element after `get("a/b")` and `add(otherElement)`.
-- `__` is `null` on elements found by `children(..)`, `child(..)` and `xPath(..)`, as their `VElement<Void>` type
-  says. Before, it held an element or the document, and reading it threw a `ClassCastException`.
-- New `VDomException`, thrown when XML can't be processed. Before, parse and transformer failures threw a bare
-  `RuntimeException`, and XPath failures threw an `IllegalStateException`. Code catching `RuntimeException` still
-  works, but code catching `IllegalStateException` around `xPath(..)` or `VXPath.compile(..)` must catch
-  `VDomException` instead.
-- `VElement#xPath` is no longer deprecated, since it's the only way to run a relative query from an element. It
-  now takes `String.format` arguments too.
-- `child(..)` and `children(..)` accept slash-separated paths, as `get(..)` does.
-- New `addSiblingBefore(name)` and `addSiblingAfter(name)`. `addSibling(name)` is deprecated, as its name doesn't say
-  where the sibling goes (before). Adding a sibling to the root element throws an `IllegalStateException`.
-- New `exists()`. `exist()` is deprecated.
-- New `parse(String, DocumentBuilder)` and `parse(Path, DocumentBuilder)`, so a custom builder works with every
-  source.
-- New methods:
-  - `attrs()` returns all attributes as a map, without namespace declarations (`xmlns`, `xmlns:*`), and
-    `hasAttr(name)` tells whether one exists, even if empty.
-  - `add(name, index)` and `addFirst(name)` insert a child element at a given position.
-  - `removeChildren()` empties an element, and `removeChildren(name)` removes the child elements of that name.
-  - `parent()` returns the parent element. Unlike `__`, it works on elements found by `children(..)` or `xPath(..)`.
-  - `addComment(text)` and `addCData(data)` append a comment or a CDATA section.
-  - `VDocument#print(Writer)`, and `VDocument#toString()`, which returns the XML.
-- Namespace support, opt-in: see [Namespaces](#namespaces). Default parsing is unchanged.
-- The jar declares `Automatic-Module-Name: com.github.djeang.vincerdom` for module-path users.
-- No more raw types in the API:
-  - `VElement.of(parent, element)` returns a `VElement<P>`.
-  - `apply(..)` passes the element with its type, so `__` is usable inside the consumer.
-  - The predicates of `child(..)` and `children(..)` accept supertypes, such as `Predicate<VElement<?>>`.
-  - `VElement#xPath` returns a `List<VElement<Void>>`. Code that stores the result in a raw
-    `List<VElement>` must change that declaration.
-- `attr(name)` returns `null` for a missing attribute, instead of `""`.
-- `remove()` works on the root element.
-- `save(path)` closes the file it writes.
+- **`get(name)` no longer creates elements.** On a missing element, it used to create the element and its parents as
+  a side effect, so reading modified the document. Code like `root.get("missing").add("x")` must now call `make()`
+  first: `root.get("missing").make().add("x")`.
+- **Parsing no longer loads external entities or external DTDs**, which protects against XXE attacks (see
+  [Parsing untrusted XML](#parsing-untrusted-xml)). Trusted documents that need them can be parsed with
+  `parse(.., DocumentBuilder)`.
+- **XML processing failures throw `VDomException`.** Parse and output failures used to throw a bare
+  `RuntimeException`, and XPath failures an `IllegalStateException`. Code catching `RuntimeException` still works;
+  code catching `IllegalStateException` around `xPath(..)` or `VXPath.compile(..)` must catch `VDomException`.
+- **`__` is `null` on elements found by `children(..)`, `child(..)` and `xPath(..)`**, as their `VElement<Void>` type
+  says. Before, it held an element or the document, and reading it threw a `ClassCastException`. Use the new
+  `parent()` to go up from these elements.
+- **`attr(name)` returns `null` for a missing attribute**, instead of `""`.
+- **`VElement#xPath` returns `List<VElement<Void>>`** instead of a raw `List<VElement>`. Code storing the result in a
+  raw `List<VElement>` must change that declaration.
+
+### Fixes
+
+- `__` returns the right element after `get("a/b")` and `add(otherElement)`.
 - Saving a parsed document no longer adds blank lines and extra indentation each time.
 - `print` and `printAsString` write in the encoding set with `OutputKeys.ENCODING`. Before, the declaration said that
   encoding but the bytes were still UTF-8.
-- `xPath(..)` ignores matches that aren't elements, instead of throwing.
+- `save(path)` closes the file it writes.
+- `remove()` works on the root element and on removed elements.
+- `make()` no longer creates duplicates when two placeholders point to the same missing element.
+- `xPath(..)` ignores matches that aren't elements, such as attributes or texts, instead of throwing.
 - `VXPath` is thread-safe, and accepts expressions containing `%` when no arguments are given.
+
+### New features
+
+- [Namespace support](#namespaces), opt-in: `VDocument.secureDocumentBuilder(true)`, `bindNamespace(prefix, uri)`,
+  `VDocument.of(namespaceUri, rootName)`, `namespaceUri()` and `localName()`. New elements and prefixed attributes
+  are created in the namespace in scope. Default parsing is unchanged.
+- Attributes: `attrs()` and `hasAttr(name)`.
+- Insertion at a position: `add(name, index)` and `addFirst(name)`.
+- `addSiblingBefore(name)` and `addSiblingAfter(name)`.
+- `removeChildren()` and `removeChildren(name)`.
+- `parent()`, which works on any element, unlike `__`.
+- `addComment(text)` and `addCData(data)`.
+- `child(..)` and `children(..)` accept slash-separated paths, as `get(..)` does.
+- `VElement#xPath` is no longer deprecated, since it's the only way to query relative to an element, and takes
+  `String.format` arguments.
+- `parse(String, DocumentBuilder)` and `parse(Path, DocumentBuilder)`, `VDocument#print(Writer)`, and
+  `VDocument#toString()`, which returns the XML.
+- No more raw types: `VElement.of(parent, element)` returns a `VElement<P>`, `apply(..)` passes the typed element,
+  and the predicates of `child(..)` and `children(..)` accept supertypes.
+- The jar declares `Automatic-Module-Name: com.github.djeang.vincerdom` for module-path users.
+
+### Deprecations
+
+- `exist()`: use `exists()`.
+- `addSibling(name)`: use `addSiblingBefore(name)`, which does the same.
 
 ## Contributing
 
