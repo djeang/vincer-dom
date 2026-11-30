@@ -15,7 +15,7 @@ The build uses [JeKa](https://jeka-dev.github.io/jeka/). The `./jeka` wrapper do
 ./jeka project: test.includePatterns='.*VElementTest' test  # run a single test class (regex on class name)
 ./jeka maven: publishLocal                                  # publish locally to inspect artifacts / POM
 ./jeka build                                                # full build, as run by CI
-./jeka intellij: iml                                        # regenerate IntelliJ module files
+./jeka intellij: sync                                       # regenerate IntelliJ module files
 ```
 
 All build configuration lives in `jeka.properties`:

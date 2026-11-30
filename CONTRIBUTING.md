@@ -24,7 +24,7 @@ The JaCoCo plugin needs tests running in a separate JVM, which JeKa can't do on 
 the target to Java 21 for that run only.
 
 IDE setup, if you don't use the [JeKa plugin for IntelliJ](https://plugins.jetbrains.com/plugin/13489-jeka):
-`./jeka intellij: iml` for IntelliJ, or `./jeka eclipse: files` for Eclipse.
+`./jeka intellij: sync` for IntelliJ, or `./jeka eclipse: sync` for Eclipse.
 
 [jeka.properties](jeka.properties) holds the whole configuration:
 - `jeka.java.version` is the JDK running JeKa, while `@project.javaVersion=8` is the library's target. JeKa compiles
