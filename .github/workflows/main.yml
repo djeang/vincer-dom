@@ -24,7 +24,7 @@ jobs:
       # Keep the launcher version in line with the JUnit BOM of jeka.project.deps (5.14.x <-> 1.14.x).
       run: |
         curl -sSfL -o junit-console.jar \
-          https://repo1.maven.org/maven2/org/junit/platform/junit-platform-console-standalone/1.14.4/junit-platform-console-standalone-1.14.4.jar
+          https://repo1.maven.org/maven2/org/junit/platform/junit-platform-console-standalone/1.14.5/junit-platform-console-standalone-1.14.5.jar
         java -version
         java -jar junit-console.jar execute --disable-banner --details=summary --fail-if-no-tests \
           --class-path jeka-output/classes:jeka-output/test-classes --scan-class-path

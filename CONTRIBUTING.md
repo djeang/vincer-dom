@@ -46,7 +46,7 @@ behave differently between JDKs, so CI also runs the compiled tests on Java 8 (t
 [workflow](.github/workflows/main.yml)). To do the same locally, with a JDK 8 and the JUnit console launcher:
 ```shell
 ./jeka project: test
-java -jar junit-platform-console-standalone-1.14.4.jar execute --fail-if-no-tests \
+java -jar junit-platform-console-standalone-1.14.5.jar execute --fail-if-no-tests \
   --class-path jeka-output/classes:jeka-output/test-classes --scan-class-path
 ```
 Keep the launcher version in line with the JUnit BOM of `jeka.project.deps`, in the workflow as well.
