@@ -115,14 +115,31 @@ class BaseDirResolver {
   }
 
   hidden [void] GitClone([string]$path) {
-    $branchArgs = $this.SubstringAfterHash()
-    if ($branchArgs -ne '') {
-      $branchArgs = "--branch " + $branchArgs
-    }
+    $branch = $this.SubstringAfterHash()
     $repoUrl = $this.SubstringBeforeHash()
     MessageInfo "Git clone $repoUrl"
-    $gitCmd = "git clone --quiet -c advice.detachedHead=false --depth 1 $branchArgs $repoUrl $path"
-    Invoke-Expression -Command $gitCmd
+
+    # Arguments as an array, not a command string: a path with spaces stays one argument
+    $gitArgs = @('clone', '--quiet', '-c', 'advice.detachedHead=false', '--depth', '1')
+    if (-not [string]::IsNullOrEmpty($branch)) {
+      $gitArgs += @('--branch', $branch)
+    }
+    $gitArgs += @($repoUrl, $path)
+
+    # Windows PowerShell 5.1 turns what a native command writes on stderr into errors, which stop the script as
+    # $ErrorActionPreference is 'Stop': a git warning would make the clone fail. The exit code of git tells it.
+    # Assigned here, the preference applies to this method only.
+    $ErrorActionPreference = 'Continue'
+    # Lines of stderr come as error records: an empty one would print as its exception type
+    & git @gitArgs 2>&1 | ForEach-Object {
+      if ($_ -is [System.Management.Automation.ErrorRecord]) { MessageInfo $_.Exception.Message } else { MessageInfo "$_" }
+    }
+    $exitCode = $LASTEXITCODE
+    if ($exitCode -ne 0) {
+      # Otherwise, the next run would take the partial clone as the cached one
+      Remove-Item -Path $path -Recurse -Force -ErrorAction SilentlyContinue
+      throw "Git clone of $repoUrl failed with exit code $exitCode."
+    }
   }
 
   hidden [bool] IsGitRemote() {
@@ -471,10 +488,63 @@ class Jdks {
 
   hidden Install([string]$distrib, [string]$version, [string]$targetDir) {
     MessageInfo "Downloading JDK $distrib $version. It may take a while..."
-    $jdkurl="https://api.foojay.io/disco/v3.0/directuris?distro=$distrib&javafx_bundled=false&libc_type=c_std_lib&archive_type=zip&operating_system=windows&package_type=jdk&version=$version&architecture=x64&latest=available"
-    MessageVerbose "Downloading from $jdkUrl"
+    $query="distro=$distrib&javafx_bundled=false&libc_type=c_std_lib&archive_type=zip&operating_system=windows&package_type=jdk&version=$version&architecture=x64&latest=available"
+    $jdkurl="https://api.foojay.io/disco/v3.0/directuris?$query"
+
+    # The JDK is verified against the checksum foojay publishes for it, if any
+    $package = $this.FindPackage($query)
+    if ($null -ne $package) {
+      $jdkurl = $package.url
+    } else {
+      MessageInfo "No checksum available for this JDK: it is downloaded without verification."
+    }
+    MessageVerbose "Downloading from $jdkurl"
     $zipExtractor = [ZipExtractor]::new($jdkurl, $targetDir)
+    if ($null -ne $package) {
+      $zipExtractor.checksum = $package.checksum
+      $zipExtractor.checksumAlgo = $package.algo
+    }
     $zipExtractor.ExtractRootContent()
+  }
+
+  # Asks foojay for the JDK package matching the query: its download url and the checksum foojay publishes for it.
+  # The checksum comes from foojay, when the JDK itself is served by the site of its vendor.
+  # Returns $null if the package or its checksum is unknown.
+  # Keep in sync with 'find_jdk_package' of the jeka bash script
+  hidden [hashtable] FindPackage([string]$query) {
+    $webClient = New-Object System.Net.WebClient
+    try {
+      $packages = $webClient.DownloadString("https://api.foojay.io/disco/v3.0/packages?$query") | ConvertFrom-Json
+      $id = [string]$packages.result[0].id
+      if ($id -notmatch '^[0-9a-f]+$') {
+        return $null
+      }
+      $info = ($webClient.DownloadString("https://api.foojay.io/disco/v3.0/ids/$id") | ConvertFrom-Json).result[0]
+      $uri = [string]$info.direct_download_uri
+      $checksum = ([string]$info.checksum).ToLowerInvariant()
+      $algo = ([string]$info.checksum_type).ToLowerInvariant()
+      if ($uri -notmatch '^https://\S+$') {
+        return $null
+      }
+
+      # Some vendors (graalvm, oracle) publish the checksum in a file next to the JDK: foojay gives its url only.
+      # It is taken only from the host serving the JDK.
+      $checksumUri = [string]$info.checksum_uri
+      if ([String]::IsNullOrEmpty($checksum) -and ($checksumUri -match '^https://\S+$') -and
+          (([Uri]$checksumUri).Authority -eq ([Uri]$uri).Authority)) {
+        $content = [string]$webClient.DownloadString($checksumUri)
+        $checksum = ($content.Trim() -split '\s+', 2)[0].ToLowerInvariant()
+      }
+      if ((($algo -eq 'sha256') -and ($checksum -match '^[0-9a-f]{64}$')) -or
+          (($algo -eq 'sha1') -and ($checksum -match '^[0-9a-f]{40}$'))) {
+        return @{ url = $uri; checksum = $checksum; algo = $algo }
+      }
+    } catch {
+      MessageVerbose "Cannot get the JDK checksum from foojay: $($_.Exception.Message)"
+    } finally {
+      $webClient.Dispose()
+    }
+    return $null
   }
 
   hidden [string] CachedJdkDir([string]$version, [string]$distrib) {
@@ -568,6 +638,17 @@ class JekaDistrib {
     $url = "$distRepo/dev/jeka/jeka-core/$jekaVersion/jeka-core-$jekaVersion-distrib.zip"
     $zipExtractor = [ZipExtractor]::new($url, $distDir)
 
+    # When set, the distribution is used only if it has this checksum
+    $distSha256 = $this.props.GetValue("jeka.distrib.sha256")
+    if (![String]::IsNullOrWhiteSpace($distSha256)) {
+      $distSha256 = $distSha256.Trim()
+      if ($distSha256 -notmatch '^[0-9a-fA-F]{64}$') {
+        Exit-Error "Invalid jeka.distrib.sha256 '$distSha256': 64 hexadecimal characters expected."
+      }
+      $zipExtractor.checksum = $distSha256
+      $zipExtractor.checksumAlgo = 'sha256'
+    }
+
     # Manage authorization
     $repoAuthHeader = $this.props.GetValue("jeka.repos.download.headers.Authorization")
     if (![String]::IsNullOrWhiteSpace($repoAuthHeader)) {
@@ -598,31 +679,56 @@ class ZipExtractor {
   [string]$dir
   [string]$authorisationHeader
 
+  # Optional checksum the downloaded file must have, in hexadecimal. Nothing is extracted if it differs.
+  [string]$checksum
+
+  # 'sha256' (default) or 'sha1'
+  [string]$checksumAlgo
+
   ZipExtractor([string]$url, [string]$dir) {
     $this.url = $url
     $this.dir = $dir
   }
 
+  # The content is extracted in a temporary directory, moved into place once complete:
+  # an interrupted extraction leaves no partial directory.
   ExtractRootContent() {
     $zipFile = $this.Download()
-    $tempDir = [System.IO.Path]::GetTempFileName()
-    Remove-Item -Path $tempDir
-    Expand-Archive -Path $zipFile -DestinationPath $tempDir -Force
-    $subDirs = Get-ChildItem -Path $tempDir -Directory
-    $root = "$tempDir\$($subDirs[0])"
-    MessageVerbose "Copying downloaded JDK $root to $($this.dir)"
-    if (-not (Test-Path -Path $this.dir)) {
-      New-Item -ItemType Directory -Path $this.dir
-    }
-    Move-Item -Path "$root\*" -Destination $this.dir -Force
+    $partDir = $this.PartDir()
+    Expand-Archive -Path $zipFile -DestinationPath $partDir -Force
     Remove-Item -Path $zipFile
-    Remove-Item -Path $tempDir -Recurse
+    $subDirs = Get-ChildItem -Path $partDir -Directory
+    $root = "$partDir\$($subDirs[0])"
+    MessageVerbose "Moving downloaded JDK $root to $($this.dir)"
+    $this.MoveIntoPlace($root)
+    Remove-Item -Path $partDir -Recurse -Force
   }
 
   Extract() {
     $zipFile = $this.Download()
-    Expand-Archive -Path $zipFile -DestinationPath $this.dir -Force
+    $partDir = $this.PartDir()
+    Expand-Archive -Path $zipFile -DestinationPath $partDir -Force
     Remove-Item -Path $zipFile
+    $this.MoveIntoPlace($partDir)
+  }
+
+  hidden [string] PartDir() {
+    $partDir = "$($this.dir).part-$([System.Diagnostics.Process]::GetCurrentProcess().Id)"
+    if (Test-Path -LiteralPath $partDir) {
+      Remove-Item -LiteralPath $partDir -Recurse -Force
+    }
+    return $partDir
+  }
+
+  hidden MoveIntoPlace([string]$source) {
+    if (Test-Path -LiteralPath $this.dir) {
+      Remove-Item -LiteralPath $this.dir -Recurse -Force
+    }
+    $parent = Split-Path -Parent $this.dir
+    if (-not (Test-Path -LiteralPath $parent)) {
+      New-Item -ItemType Directory -Path $parent | Out-Null
+    }
+    Move-Item -LiteralPath $source -Destination $this.dir
   }
 
   hidden [string] Download() {
@@ -630,17 +736,47 @@ class ZipExtractor {
     $webClient = New-Object System.Net.WebClient
     if (![String]::IsNullOrWhiteSpace($this.authorisationHeader)) {
       $webClient.Headers.Add("Authorization", $this.authorisationHeader)
-      Write-Host "add auth heder http $($this.authorisationHeader)"
     }
-    try {
+    # Retries HTTP 408, 429 and 5xx as the jeka script does: waits 1 s, then twice as long at each retry, 6 times
+    $delay = 1
+    for ($retry = 0; ; $retry++) {
+      try {
         $webClient.DownloadFile($this.url, $downloadFile)
-    } catch [System.Net.WebException] {
-      $webEx = $_.Exception
-      $msg = "Error while downloading : " + $this.url
-      Write-Host $msg
-      Exit-Error $webEx.Message
+        break
+      } catch [System.Net.WebException] {
+        $webEx = $_.Exception
+        $status = 0
+        if ($webEx.Response -ne $null) {
+          $status = [int]$webEx.Response.StatusCode
+        }
+        if (($retry -lt 6) -and (($status -eq 408) -or ($status -eq 429) -or (($status -ge 500) -and ($status -le 599)))) {
+          MessageVerbose "HTTP $status, retry in $delay s"
+          Start-Sleep -Seconds $delay
+          $delay = $delay * 2
+          continue
+        }
+        $msg = "Error while downloading : " + $this.url
+        Write-Host $msg
+        Exit-Error $webEx.Message
+      }
     }
     $webClient.Dispose()
+    if (![String]::IsNullOrWhiteSpace($this.checksum)) {
+      $algo = 'SHA256'
+      if ($this.checksumAlgo -eq 'sha1') {
+        $algo = 'SHA1'
+      }
+      $expected = $this.checksum.Trim().ToLowerInvariant()
+      $actual = (Get-FileHash -LiteralPath $downloadFile -Algorithm $algo).Hash.ToLowerInvariant()
+      if ($actual -ne $expected) {
+        Remove-Item -LiteralPath $downloadFile
+        Write-ErrorLine "Checksum mismatch for $($this.url)"
+        Write-ErrorLine "  expected ${algo}: $expected"
+        Write-ErrorLine "  actual   ${algo}: $actual"
+        Exit-Error "The file is not the expected one: it has been discarded."
+      }
+      MessageVerbose "$algo checksum verified for $($this.url)"
+    }
     return $downloadFile
   }
 }
@@ -652,7 +788,8 @@ class TrustedUrl {
   static [string] Normalize([string]$gitUrl) {
     $u = ($gitUrl.Trim() -split '#', 2)[0]
     $protocolIndex = $u.IndexOf('://')
-    if ($protocolIndex -ge 0) {
+    $scpLike = $protocolIndex -lt 0
+    if (-not $scpLike) {
       $u = $u.Substring($protocolIndex + 3)
     }
     $slashIndex = $u.IndexOf('/')
@@ -662,7 +799,26 @@ class TrustedUrl {
       $authority = $u.Substring(0, $slashIndex)
       $path = $u.Substring($slashIndex)
     }
-    $authority = $authority.Substring($authority.LastIndexOf('@') + 1)
+
+    # In the 'user@host:path' notation, Git takes the host before the first ':'. What follows is the path,
+    # even if it contains a '@': 'git@evil.com:x@github.com/owner/repo' is located on evil.com.
+    $hostPart = $authority
+    $afterHost = ''
+    $scpColonIndex = -1
+    if ($scpLike) {
+      $scpColonIndex = $authority.IndexOf(':')
+    }
+    if ($scpColonIndex -ge 0) {
+      $hostPart = $authority.Substring(0, $scpColonIndex)
+      $afterHost = $authority.Substring($scpColonIndex)
+    }
+
+    # The user info is removed only when unambiguous. Otherwise, the '@' is kept and the url is not trusted.
+    $atIndex = $hostPart.IndexOf('@')
+    if (($atIndex -ge 0) -and ($atIndex -eq $hostPart.LastIndexOf('@'))) {
+      $hostPart = $hostPart.Substring($atIndex + 1)
+    }
+    $authority = $hostPart + $afterHost
 
     # 'host:owner/repo' notation. The owner must be kept. A port number is part of the host.
     $colonIndex = $authority.IndexOf(':')
@@ -684,7 +840,7 @@ class TrustedUrl {
       return $false
     }
     # Such urls can be resolved by Git to another location than the one they start with
-    if ($u.Contains('%') -or $u.Contains('\') -or $u.Contains('//') -or ($u -match '[\s\p{Cc}]')) {
+    if ($u.Contains('%') -or $u.Contains('\') -or $u.Contains('//') -or $u.Contains('@') -or ($u -match '[\s\p{Cc}]')) {
       return $false
     }
     if ("/$u/".Contains('/../') -or "/$u/".Contains('/./')) {

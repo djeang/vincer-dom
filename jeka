@@ -160,6 +160,164 @@ get_system_prop_from_args() {
 }
 
 #######################################
+# Gets the origin of a URL: its scheme, host and port, the default port made explicit
+# Globals:
+#   none
+# Arguments:
+#   $1 : the url
+# Outputs:
+#   Write the origin to stdout (e.g. 'https://repo.example.com:443')
+#######################################
+url_origin() {
+  local scheme=${1%%://*}
+  local authority=${1#*://}
+  authority=${authority%%[/?#]*}
+  authority=${authority##*@}
+  local host=$authority
+  local port
+  if [[ "$authority" =~ ^(.*):([0-9]+)$ ]]; then
+    host=${BASH_REMATCH[1]}
+    port=${BASH_REMATCH[2]}
+  elif [ "$scheme" == "https" ]; then
+    port=443
+  else
+    port=80
+  fi
+  echo "$scheme://$host:$port"
+}
+
+#######################################
+# Resolves the location of a redirection against the URL that answered it
+# Globals:
+#   none
+# Arguments:
+#   $1 : the url requested
+#   $2 : the value of the 'Location' header
+# Outputs:
+#   Write the absolute url to stdout
+#######################################
+resolve_location() {
+  local url=$1
+  local location=$2
+  local scheme=${url%%://*}
+  local rest=${url#*://}
+  local authority=${rest%%[/?#]*}
+  local path=${rest#"$authority"}
+  path=${path%%[?#]*}
+  if [[ "$location" =~ ^[A-Za-z][A-Za-z0-9+.-]*:// ]]; then
+    echo "$location"
+  elif [[ "$location" == //* ]]; then
+    echo "$scheme:$location"
+  elif [[ "$location" == /* ]]; then
+    echo "$scheme://$authority$location"
+  else
+    echo "$scheme://$authority${path%/*}/$location"
+  fi
+}
+
+#######################################
+# Computes the checksum of a file
+# Globals:
+#   none
+# Arguments:
+#   $1 : the algorithm, 'sha256' or 'sha1'
+#   $2 : the file
+# Outputs:
+#   Write the checksum to stdout, in lower case hexadecimal. Nothing if no tool is found to compute it.
+#######################################
+file_checksum() {
+  local algo=$1
+  local file=$2
+  local result=""
+  if [ -x "$(command -v "${algo}sum")" ]; then
+    result=$("${algo}sum" < "$file" 2>/dev/null) || true
+  elif [ -x "$(command -v shasum)" ]; then
+    result=$(shasum -a "${algo#sha}" < "$file" 2>/dev/null) || true
+  elif [ -x "$(command -v openssl)" ]; then
+    result=$(openssl dgst "-$algo" -r < "$file" 2>/dev/null) || true
+  fi
+  result=${result%% *}
+  result=$(printf '%s' "$result" | tr '[:upper:]' '[:lower:]')
+  if [[ "$result" =~ ^[0-9a-f]+$ ]]; then
+    printf '%s' "$result"
+  fi
+}
+
+#######################################
+# Fetches the content of a small text resource
+# Globals:
+#   none
+# Arguments:
+#   $1 : the url
+# Outputs:
+#   Write the content to stdout. Nothing if the request fails.
+#######################################
+http_get() {
+  if [ -x "$(command -v curl)" ]; then
+    curl -sLf --retry 2 --max-time 30 "$1" 2>/dev/null
+  elif [ -x "$(command -v wget)" ]; then
+    wget -q -T 30 -O - "$1" 2>/dev/null
+  fi
+}
+
+#######################################
+# Reads the first value of a string field in a JSON document passed on stdin
+# Globals:
+#   none
+# Arguments:
+#   $1 : the name of the field
+# Outputs:
+#   Write the value to stdout
+#######################################
+json_string_value() {
+  grep -o "\"$1\" *: *\"[^\"]*\"" | head -n 1 | sed 's/^[^:]*: *"\(.*\)"$/\1/'
+}
+
+#######################################
+# Asks foojay for the JDK package matching a query: its download url and the checksum foojay publishes for it.
+# The checksum comes from foojay, when the JDK itself is served by the site of its vendor.
+# Globals:
+#   JDK_PKG_URL (write) : empty if the package or its checksum is unknown
+#   JDK_PKG_CHECKSUM (write)
+#   JDK_PKG_CHECKSUM_ALGO (write) : 'sha256' or 'sha1'
+# Arguments:
+#   $1 : the query string, as for the 'directuris' endpoint
+#######################################
+find_jdk_package() {
+  JDK_PKG_URL=""
+  JDK_PKG_CHECKSUM=""
+  JDK_PKG_CHECKSUM_ALGO=""
+  local id
+  id=$(http_get "https://api.foojay.io/disco/v3.0/packages?$1" | json_string_value "id") || true
+  if ! [[ "$id" =~ ^[0-9a-f]+$ ]]; then
+    return 0
+  fi
+  local pkg_info
+  pkg_info=$(http_get "https://api.foojay.io/disco/v3.0/ids/$id") || true
+  local uri checksum algo checksum_uri
+  uri=$(printf '%s' "$pkg_info" | json_string_value "direct_download_uri") || true
+  checksum=$(printf '%s' "$pkg_info" | json_string_value "checksum" | tr '[:upper:]' '[:lower:]') || true
+  algo=$(printf '%s' "$pkg_info" | json_string_value "checksum_type" | tr '[:upper:]' '[:lower:]') || true
+  checksum_uri=$(printf '%s' "$pkg_info" | json_string_value "checksum_uri") || true
+  if ! [[ "$uri" =~ ^https://[^[:space:]]+$ ]]; then
+    return 0
+  fi
+
+  # Some vendors (graalvm, oracle) publish the checksum in a file next to the JDK: foojay gives its url only.
+  # It is taken only from the host serving the JDK.
+  if [ -z "$checksum" ] && [[ "$checksum_uri" =~ ^https://[^[:space:]]+$ ]] \
+      && [ "$(url_origin "$checksum_uri")" == "$(url_origin "$uri")" ]; then
+    checksum=$(http_get "$checksum_uri" | head -c 1024 | awk 'NR==1 {print $1}' | tr '[:upper:]' '[:lower:]') || true
+  fi
+  if { [ "$algo" == "sha256" ] && [[ "$checksum" =~ ^[0-9a-f]{64}$ ]]; } \
+      || { [ "$algo" == "sha1" ] && [[ "$checksum" =~ ^[0-9a-f]{40}$ ]]; }; then
+    JDK_PKG_URL=$uri
+    JDK_PKG_CHECKSUM=$checksum
+    JDK_PKG_CHECKSUM_ALGO=$algo
+  fi
+}
+
+#######################################
 # Download specified zip/tgz file and unpack it to the specified dir
 # Globals:
 #   none
@@ -167,12 +325,17 @@ get_system_prop_from_args() {
 #   $1 : url to download file
 #   $2 : the target directory path to unzip/unpack content
 #   $3 : optional file type to unpack ('zip' or 'tar.gz'). Default is 'zip'.
+#   $4 : optional value of the Authorization header
+#   $5 : optional checksum the downloaded file must have, in hexadecimal. Nothing is unpacked if it differs.
+#   $6 : optional algorithm of the checksum, 'sha256' (default) or 'sha1'
 #######################################
 download_and_unpack() {
   local url=$1
   local dir=$2
   local file_type=$3  # 'zip' or 'tar.gz'
   local auth_header=$4
+  local expected_checksum=$5
+  local checksum_algo=${6:-sha256}
   local temp_file
   temp_file=$(mktemp)
   rm "$temp_file"
@@ -184,27 +347,115 @@ download_and_unpack() {
     if [ "$IS_VERBOSE" != "" ]; then
       silent_flag=""
     fi
-    curl ${auth_header:+ -H "Authorization: $auth_header"} -"$silent_flag"Lf --fail --show-error -o "$temp_file" "$url"
+
+    # Retries the transient errors, such as HTTP 429 when the repository throttles: waits 1 s, then twice as long at
+    # each retry (or as the Retry-After header says), about a minute in all
+    curl ${auth_header:+ -H "Authorization: $auth_header"} -"$silent_flag"Lf --fail --show-error --retry 6 \
+        -o "$temp_file" "$url"
     if [ $? -ne 0 ]; then
         msg "Curl request failed $url"
         msg "Returned code: $?"
         exit 1
     fi
   elif [ -x "$(command -v wget)" ]; then
-    wget -q -O "$temp_file" "$url"
+
+    # wget sends the Authorization header to the host of a redirection too, unlike curl: with credentials, the
+    # redirections are followed here, and the header is sent to the origin (scheme, host and port) of the url only.
+    # BusyBox wget can't stop at a redirection.
+    if [ -n "$auth_header" ] && ! wget --help 2>&1 | grep -q -- '--max-redirect'; then
+      msg "This wget (BusyBox?) can't download with credentials without sending them to the host of a redirection."
+      msg "Install curl or GNU Wget to download $url"
+      exit 1
+    fi
+    local origin
+    origin=$(url_origin "$url")
+    local current_url=$url
+    local current_auth=$auth_header
+    local redirects=0
+    local location
+
+    # Retries HTTP 408, 429 and 5xx as curl does: waits 1 s, then twice as long at each retry, 6 times
+    local wget_log
+    wget_log=$(mktemp)
+    local delay=1
+    local retry=0
+    local status
+    while ! wget ${current_auth:+ --max-redirect=0 --header "Authorization: $current_auth"} -S -O "$temp_file" \
+        "$current_url" 2> "$wget_log"; do
+      status=$(grep -Eo 'HTTP/[0-9.]+ [0-9]{3}' "$wget_log" | tail -n 1 | cut -d' ' -f2)
+      location=$(grep -i '^  location: ' "$wget_log" | tail -n 1)
+      location=${location#*: }
+      location=${location%$'\r'}
+      if [ -n "$current_auth" ] && [[ "$status" =~ ^30[12378]$ ]] && [ -n "$location" ]; then
+        if [ "$redirects" -ge 10 ]; then
+          rm -f "$wget_log"
+          msg "Wget request failed $url: more than $redirects redirections"
+          exit 1
+        fi
+        redirects=$((redirects + 1))
+        current_url=$(resolve_location "$current_url" "$location")
+        if [ "$(url_origin "$current_url")" != "$origin" ]; then
+          current_auth=""
+        fi
+        debug "redirected to $current_url"
+        continue
+      fi
+      if [ "$retry" -ge 6 ] || ! [[ "$status" =~ ^(408|429|5[0-9][0-9])$ ]]; then
+        cat "$wget_log" 1>&2
+        rm -f "$wget_log"
+        msg "Wget request failed $url"
+        exit 1
+      fi
+      debug "HTTP $status, retry in $delay s"
+      sleep "$delay"
+      delay=$((delay * 2))
+      retry=$((retry + 1))
+    done
+    rm -f "$wget_log"
   else
     msg "Error: curl or wget not found, please make sure one of them is installed"
     exit 1
   fi
 
-  ## unpack
-  mkdir -p "$dir"
+  ## verify
+  if [ -n "$expected_checksum" ]; then
+    expected_checksum=$(printf '%s' "$expected_checksum" | tr '[:upper:]' '[:lower:]')
+    local actual_checksum
+    actual_checksum=$(file_checksum "$checksum_algo" "$temp_file")
+    if [ -z "$actual_checksum" ]; then
+      rm -f "$temp_file"
+      msg "Cannot verify the checksum of $url: no ${checksum_algo}sum, shasum or openssl found."
+      exit 1
+    fi
+    if [ "$actual_checksum" != "$expected_checksum" ]; then
+      rm -f "$temp_file"
+      msg "Checksum mismatch for $url"
+      msg "  expected $checksum_algo: $expected_checksum"
+      msg "  actual   $checksum_algo: $actual_checksum"
+      msg "The file is not the expected one: it has been discarded."
+      exit 1
+    fi
+    debug "$checksum_algo checksum verified for $url"
+  fi
+
+  ## unpack, in a temporary directory moved into place once complete: an interrupted unpack leaves no partial dir
+  local unpack_dir="$dir.part-$$"
+  rm -rf "$unpack_dir"
+  mkdir -p "$unpack_dir"
+  local unpacked="true"
   if [ "$file_type" == "tar.gz" ]; then
-    gzip -cd "$temp_file" | tar xf - -C "$dir"
+    gzip -cd "$temp_file" | tar xf - -C "$unpack_dir" || unpacked=""
   else
-    unzip -qq -o "$temp_file" -d "$dir"
+    unzip -qq -o "$temp_file" -d "$unpack_dir" || unpacked=""
   fi
   rm "$temp_file"
+  if [ -z "$unpacked" ]; then
+    rm -rf "$unpack_dir"
+    msg "Cannot unpack $url"
+    exit 1
+  fi
+  rm -rf "${dir:?}"
+  mv "$unpack_dir" "$dir"
 }
 
 #######################################
@@ -547,15 +798,29 @@ is_remote_arg() {
 normalize_git_url() {
   local url="$1"
   url="${url%%#*}"
+  local scp_like="true"
   if [[ "$url" == *"://"* ]]; then
     url="${url#*://}"
+    scp_like="false"
   fi
   local authority="${url%%/*}"
   local path=""
   if [[ "$url" == */* ]]; then
     path="/${url#*/}"
   fi
-  authority="${authority##*@}"
+  # In the 'user@host:path' notation, Git takes the host before the first ':'. What follows is the path,
+  # even if it contains a '@': 'git@evil.com:x@github.com/owner/repo' is located on evil.com.
+  local host_part="$authority"
+  local after_host=""
+  if [[ "$scp_like" == "true" && "$authority" == *:* ]]; then
+    host_part="${authority%%:*}"
+    after_host=":${authority#*:}"
+  fi
+  # The user info is removed only when unambiguous. Otherwise, the '@' is kept and the url is not trusted.
+  if [[ "$host_part" == *@* && "${host_part#*@}" != *@* ]]; then
+    host_part="${host_part#*@}"
+  fi
+  authority="$host_part$after_host"
   # 'host:owner/repo' notation. The owner must be kept. A port number is part of the host.
   if [[ "$authority" == *:* ]]; then
     local after_colon="${authority#*:}"
@@ -585,7 +850,7 @@ is_url_trusted_by() {
     return 1
   fi
   # Such urls can be resolved by Git to another location than the one they start with
-  if [[ "$url" == *%* || "$url" == *\\* || "$url" == *//* || "$url" =~ [[:space:][:cntrl:]] ]]; then
+  if [[ "$url" == *%* || "$url" == *\\* || "$url" == *//* || "$url" == *@* || "$url" =~ [[:space:][:cntrl:]] ]]; then
     return 1
   fi
   if [[ "/$url/" == */../* || "/$url/" == */./* ]]; then
@@ -890,13 +1155,22 @@ compute_JEKA_DIST_DIR() {
           repo_username=$(get_prop_value_from_base_dir "$base_dir" "jeka.repos.download.username")
           repo_password=$(get_prop_value_from_base_dir "$base_dir" "jeka.repos.download.password")
           if [[ -n "$repo_username" && -n "$repo_password" ]]; then
-            encoded_credentials=$(echo -n "$repo_username:$repo_password" | base64)
+            encoded_credentials=$(echo -n "$repo_username:$repo_password" | base64 | tr -d '\n')
             auth_header="Basic $encoded_credentials"
           fi
         fi
 
+        # When set, the distribution is used only if it has this checksum
+        local distrib_sha256
+        distrib_sha256=$(get_prop_value_from_base_dir "$base_dir" "jeka.distrib.sha256")
+        distrib_sha256=${distrib_sha256//[[:space:]]/}
+        if [ -n "$distrib_sha256" ] && ! [[ "$distrib_sha256" =~ ^[0-9a-fA-F]{64}$ ]]; then
+          msg "Invalid jeka.distrib.sha256 '$distrib_sha256': 64 hexadecimal characters expected."
+          exit 1
+        fi
+
         info "Download Jeka distrib from $url in $distrib_cache_dir"
-        download_and_unpack "$url" "$distrib_cache_dir" "zip" "$auth_header"
+        download_and_unpack "$url" "$distrib_cache_dir" "zip" "$auth_header" "$distrib_sha256" "sha256"
         JEKA_DIST_DIR=$distrib_cache_dir
       fi
     fi
@@ -973,9 +1247,24 @@ get_or_download_jdk() {
       msg "You may workaround this problem by specifying a 'jeka.jdk.$JAVA_VERSION' env var or property in ~/jeka/global.properties file."
       exit 1
     fi
-    local download_url="https://api.foojay.io/disco/v3.0/directuris?distro=$JDK_DOWNLOAD_DISTRIB&javafx_bundled=false&libc_type=$JDK_DOWNLOAD_LIBC_TYPE&archive_type=$JDK_DOWNLOAD_FILE_TYPE&operating_system=$JDK_DOWNLOAD_OS&package_type=jdk&version=$JAVA_VERSION&architecture=$JDK_DOWNLOAD_ARCH&latest=available"
+    local jdk_query="distro=$JDK_DOWNLOAD_DISTRIB&javafx_bundled=false&libc_type=$JDK_DOWNLOAD_LIBC_TYPE&archive_type=$JDK_DOWNLOAD_FILE_TYPE&operating_system=$JDK_DOWNLOAD_OS&package_type=jdk&version=$JAVA_VERSION&architecture=$JDK_DOWNLOAD_ARCH&latest=available"
+    local download_url="https://api.foojay.io/disco/v3.0/directuris?$jdk_query"
     info "Downloading JDK $JDK_DOWNLOAD_DISTRIB $JAVA_VERSION to $jdk_cache_dir. It may take a while..."
-    download_and_unpack "$download_url" "$jdk_cache_dir" "$JDK_DOWNLOAD_FILE_TYPE"
+
+    # The JDK is verified against the checksum foojay publishes for it, if any and if a tool can compute it
+    JDK_PKG_URL=""
+    JDK_PKG_CHECKSUM=""
+    JDK_PKG_CHECKSUM_ALGO=""
+    if [ -n "$(file_checksum sha256 /dev/null)" ]; then
+      find_jdk_package "$jdk_query"
+    fi
+    if [ -n "$JDK_PKG_CHECKSUM" ]; then
+      download_url=$JDK_PKG_URL
+    else
+      info "No checksum available for this JDK: it is downloaded without verification."
+    fi
+    download_and_unpack "$download_url" "$jdk_cache_dir" "$JDK_DOWNLOAD_FILE_TYPE" "" "$JDK_PKG_CHECKSUM" \
+        "$JDK_PKG_CHECKSUM_ALGO"
 if [ "tar.gz" == "$JDK_DOWNLOAD_FILE_TYPE" ]; then
   pushd "$jdk_cache_dir" > /dev/null 2>&1
   
@@ -1251,7 +1540,10 @@ compute_PROGRAM_OPTION_INDEX() {
 execute_and_exit_native_if_present() {
   local exe_file;
   for file in "$BASE_DIR"/jeka-output/*; do
-      if [ -f "$file" ] && [ -x "$file" ] && [[ "$file" != *".jar" ]]; then
+
+      # Skips the shared libraries that native-image writes besides the executable (e.g. libjava.dylib for AWT)
+      if [ -f "$file" ] && [ -x "$file" ] && [[ "$file" != *".jar" ]] \
+          && [[ "$file" != *".dylib" ]] && [[ "$file" != *".so" ]]; then
         exe_file="$file"
         break
       fi
