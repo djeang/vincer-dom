@@ -53,12 +53,37 @@ declare GLOBAL_PROP_FILE
 declare BASE_DIR  # To find BASE_DIR/jeka/local.properties, BASE_DIR/jeka/def, ...
 declare CURRENT_SCRIPT_DIR
 declare -i PROGRAM_OPTION_INDEX
-CURRENT_SCRIPT_DIR="$( cd "$(dirname "$0")" ; pwd -P )"
+# Each process started costs several ms: the startup avoids them ('dirname', 'printenv', 'grep', 'uname'...).
+declare SCRIPT_PATH_DIR="${0%/*}"
+if [ "$SCRIPT_PATH_DIR" == "$0" ]; then
+  SCRIPT_PATH_DIR="."
+elif [ -z "$SCRIPT_PATH_DIR" ]; then
+  SCRIPT_PATH_DIR="/"
+fi
+CURRENT_SCRIPT_DIR="$( cd "$SCRIPT_PATH_DIR" ; pwd -P )"
+
+# The environment, one variable per line, framed by new lines: see compute_ENV_VALUE
+declare ENV_LINES
+ENV_LINES=$'\n'"$(env)"$'\n'
+# The lines of ENV_LINES whose variable name is not a valid bash name (e.g. 'jeka.version'), as bash 3.2 searches
+# a pattern in a string slowly. Usually empty.
+declare ENV_NON_BASH_LINES=$'\n'
+while IFS= read -r env_line; do
+  if [[ "${env_line%%=*}" == *[!A-Za-z0-9_]* ]]; then
+    ENV_NON_BASH_LINES+="$env_line"$'\n'
+  fi
+done <<< "$ENV_LINES"
+unset env_line
+declare ENV_VALUE
+declare FILE_PROP_VALUE
+declare PROP_VALUE
 
 # Global variables are preferred over passing all arguments
 # in method call, cause they are too many.
 declare MAVEN_CENTRAL="https://repo.maven.apache.org/maven2"
 declare DEFAULT_JAVA_VERSION="21"
+# Value of jeka.java.version. Not named JAVA_VERSION, an env var exported by the official Java Docker images.
+declare REQUESTED_JAVA_VERSION=""
 declare JDK_DOWNLOAD_DISTRIB="temurin"
 declare JDK_DOWNLOAD_LIBC_TYPE="glibc"  # default for linux, overridden for other os
 declare JDK_DOWNLOAD_FILE_TYPE="tar.gz" # overridden for *WIN os
@@ -318,6 +343,193 @@ find_jdk_package() {
 }
 
 #######################################
+# Downloads a file with Java, for a wget that can't stop at a redirection (BusyBox). Follows the redirections, and
+# sends the Authorization header to the origin (scheme, host and port) of the url only, as download_and_unpack does
+# with wget. Retries HTTP 408, 429 and 5xx as curl does. Uses the proxies of the http_proxy, https_proxy and no_proxy
+# environment variables (or in upper case), as wget does, with the user and password of their url if any.
+# Globals:
+#   JAVA_CMD (read) : the java command; a JDK is needed to launch a source file
+# Arguments:
+#   $1 : url to download
+#   $2 : the file to write
+#   $3 : the value of the Authorization header
+# Returns:
+#   0 if the file is downloaded
+#######################################
+java_download() {
+  if [ -z "$JAVA_CMD" ] || [ ! -x "$JAVA_CMD" ]; then
+    msg "No java command found to download with."
+    return 1
+  fi
+  local src_dir
+  src_dir=$(mktemp -d)
+  cat > "$src_dir/Download.java" <<'EOF'
+  import java.net.InetSocketAddress;
+  import java.net.Proxy;
+  import java.net.ProxySelector;
+  import java.net.SocketAddress;
+  import java.net.URI;
+  import java.net.URLDecoder;
+  import java.net.http.HttpClient;
+  import java.net.http.HttpRequest;
+  import java.net.http.HttpResponse;
+  import java.nio.charset.StandardCharsets;
+  import java.nio.file.Path;
+  import java.time.Duration;
+  import java.util.Base64;
+  import java.util.List;
+  import java.util.Locale;
+  import java.util.Set;
+
+  public class Download {
+
+      public static void main(String[] args) throws Exception {
+          try {
+              download(URI.create(args[0]), Path.of(args[1]));
+          } catch (java.io.IOException e) {
+              fail("Download failed " + args[0] + ": " + e);
+          }
+      }
+
+      private static void download(URI uri, Path file) throws Exception {
+          String auth = System.getenv("JEKA_DOWNLOAD_AUTHORIZATION");
+          String origin = origin(uri);
+          // No Authenticator: with one, the client drops the Authorization header set here
+          HttpClient client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER)
+                  .connectTimeout(Duration.ofSeconds(30))
+                  .proxy(new EnvProxySelector())
+                  .build();
+          int redirects = 0;
+          int retries = 0;
+          long delay = 1000;
+          while (true) {
+              HttpRequest.Builder request = HttpRequest.newBuilder(uri).timeout(Duration.ofMinutes(5));
+              if (auth != null && !auth.isEmpty()) {
+                  request.header("Authorization", auth);
+              }
+
+              // Sent to the proxy only: in the CONNECT request for an https url
+              String proxyAuth = proxyAuthorization(uri);
+              if (proxyAuth != null) {
+                  request.header("Proxy-Authorization", proxyAuth);
+              }
+              HttpResponse<Path> response = client.send(request.build(), HttpResponse.BodyHandlers.ofFile(file));
+              int status = response.statusCode();
+              if (status >= 200 && status < 300) {
+                  return;
+              }
+              String location = response.headers().firstValue("Location").orElse(null);
+              if (Set.of(301, 302, 303, 307, 308).contains(status) && location != null) {
+                  if (++redirects > 10) {
+                      fail("more than 10 redirections");
+                  }
+                  uri = uri.resolve(location);
+                  if (!origin.equals(origin(uri))) {
+                      auth = null;  // never sent again, as with wget
+                  }
+                  continue;
+              }
+              if ((status == 408 || status == 429 || status >= 500) && retries < 6) {
+                  Thread.sleep(delay);
+                  delay *= 2;
+                  retries++;
+                  continue;
+              }
+              fail("HTTP " + status + " on " + uri);
+          }
+      }
+
+      private static String origin(URI uri) {
+          String scheme = uri.getScheme().toLowerCase(Locale.ROOT);
+          int port = uri.getPort() != -1 ? uri.getPort() : "https".equals(scheme) ? 443 : 80;
+          return scheme + "://" + uri.getHost().toLowerCase(Locale.ROOT) + ":" + port;
+      }
+
+      // The value of the environment variable, in lower case first, as curl and wget read them
+      private static String env(String name) {
+          String value = System.getenv(name);
+          if (value == null || value.isBlank()) {
+              value = System.getenv(name.toUpperCase(Locale.ROOT));
+          }
+          return value == null || value.isBlank() ? null : value.trim();
+      }
+
+      // The proxy url for the scheme, with 'http://' when it has no scheme
+      private static URI proxyUri(String scheme) {
+          String value = env(scheme + "_proxy");
+          if (value == null) {
+              return null;
+          }
+          return URI.create(value.contains("://") ? value : "http://" + value);
+      }
+
+      private static boolean noProxy(String host) {
+          String value = env("no_proxy");
+          if (value == null) {
+              return false;
+          }
+          host = host.toLowerCase(Locale.ROOT);
+          for (String entry : value.toLowerCase(Locale.ROOT).split("[,\\s]+")) {
+              entry = entry.replaceFirst(":\\d+$", "");
+              if (entry.equals("*")) {
+                  return true;
+              }
+              entry = entry.startsWith("*.") ? entry.substring(2) : entry.startsWith(".") ? entry.substring(1) : entry;
+              if (!entry.isEmpty() && (host.equals(entry) || host.endsWith("." + entry))) {
+                  return true;
+              }
+          }
+          return false;
+      }
+
+      private static final class EnvProxySelector extends ProxySelector {
+
+          @Override
+          public List<Proxy> select(URI uri) {
+              URI proxy = proxyUri(uri.getScheme().toLowerCase(Locale.ROOT));
+              if (proxy == null || noProxy(uri.getHost())) {
+                  return List.of(Proxy.NO_PROXY);
+              }
+              int port = proxy.getPort() != -1 ? proxy.getPort() : "https".equals(proxy.getScheme()) ? 443 : 80;
+              return List.of(new Proxy(Proxy.Type.HTTP, InetSocketAddress.createUnresolved(proxy.getHost(), port)));
+          }
+
+          @Override
+          public void connectFailed(URI uri, SocketAddress address, java.io.IOException e) {
+          }
+      }
+
+      // The value of the Proxy-Authorization header for the proxy of the url, from the user and password of its url
+      private static String proxyAuthorization(URI uri) {
+          URI proxy = proxyUri(uri.getScheme().toLowerCase(Locale.ROOT));
+          if (proxy == null || noProxy(uri.getHost()) || proxy.getRawUserInfo() == null) {
+              return null;
+          }
+          String[] userInfo = proxy.getRawUserInfo().split(":", 2);
+          String credentials = decode(userInfo[0]) + ":" + (userInfo.length > 1 ? decode(userInfo[1]) : "");
+          return "Basic " + Base64.getEncoder().encodeToString(credentials.getBytes(StandardCharsets.UTF_8));
+      }
+
+      private static String decode(String value) {
+          return URLDecoder.decode(value.replace("+", "%2B"), StandardCharsets.UTF_8);
+      }
+
+      private static void fail(String message) {
+          System.err.println(message);
+          System.exit(1);
+      }
+  }
+EOF
+  # The header is passed in the environment, not visible in the process list
+  # Basic authentication to a proxy is disabled by default for https urls (tunneling): wget and curl allow it
+  JEKA_DOWNLOAD_AUTHORIZATION="$3" "$JAVA_CMD" -Djdk.http.auth.tunneling.disabledSchemes= \
+      -Djdk.http.auth.proxying.disabledSchemes= "$src_dir/Download.java" "$1" "$2"
+  local result=$?
+  rm -rf "$src_dir"
+  return $result
+}
+
+#######################################
 # Download specified zip/tgz file and unpack it to the specified dir
 # Globals:
 #   none
@@ -357,16 +569,20 @@ download_and_unpack() {
         msg "Returned code: $?"
         exit 1
     fi
+  elif [ -x "$(command -v wget)" ] && [ -n "$auth_header" ] && ! wget --help 2>&1 | grep -q -- '--max-redirect'; then
+
+    # BusyBox wget sends the credentials to the host of a redirection, and can't stop at one: Java downloads instead
+    debug "wget can't stop at a redirection: download with Java"
+    if ! java_download "$url" "$temp_file" "$auth_header"; then
+      msg "Java download failed $url"
+      msg "This wget (BusyBox?) can't download with credentials without sending them to the host of a redirection:"
+      msg "Java downloads instead. Install curl or GNU Wget if it can't."
+      exit 1
+    fi
   elif [ -x "$(command -v wget)" ]; then
 
     # wget sends the Authorization header to the host of a redirection too, unlike curl: with credentials, the
     # redirections are followed here, and the header is sent to the origin (scheme, host and port) of the url only.
-    # BusyBox wget can't stop at a redirection.
-    if [ -n "$auth_header" ] && ! wget --help 2>&1 | grep -q -- '--max-redirect'; then
-      msg "This wget (BusyBox?) can't download with credentials without sending them to the host of a redirection."
-      msg "Install curl or GNU Wget to download $url"
-      exit 1
-    fi
     local origin
     origin=$(url_origin "$url")
     local current_url=$url
@@ -454,6 +670,8 @@ download_and_unpack() {
     msg "Cannot unpack $url"
     exit 1
   fi
+  # 'unzip' restores the modes stored in the archive as is: some distributions store 'rwxrwxrwx' for scripts
+  chmod -R go-w "$unpack_dir"
   rm -rf "${dir:?}"
   mv "$unpack_dir" "$dir"
 }
@@ -569,17 +787,63 @@ get_git_cache_dir() {
 #   Write property value to stdout
 #######################################
 get_prop_value_from_file() {
+    compute_FILE_PROP_VALUE "$1" "$2"
+    echo "$FILE_PROP_VALUE"
+}
+
+#######################################
+# Same as get_prop_value_from_file, without starting a process nor a subshell: the startup runs it several times.
+# The values of the lines starting with 'key=' are joined with new lines, as 'grep' outputs them.
+# Globals:
+#   FILE_PROP_VALUE (write)
+# Arguments:
+#   $1 : the path of the property file
+#   $2 : the property name
+#######################################
+compute_FILE_PROP_VALUE() {
     local file=$1
-    local key=$2
+    local prefix="$2="
+    FILE_PROP_VALUE=""
     if [ ! -f "$file" ]; then
-        return
+        return 0
     fi
-    local value
-    value=$(grep "^${key}=" "${file}")
-    local -i key_length
-    key_length=${#key}
-    ((key_length++))
-    echo "${value:key_length}"
+    local line
+    local found=""
+    while IFS= read -r line || [ -n "$line" ]; do
+        if [[ "$line" == "$prefix"* ]]; then
+            if [ -n "$found" ]; then
+                FILE_PROP_VALUE+=$'\n'
+            fi
+            FILE_PROP_VALUE+="${line#"$prefix"}"
+            found="true"
+        fi
+    done < "$file"
+    return 0
+}
+
+#######################################
+# Gets the value of an environment variable, including the ones that bash can't read because their name has a dot
+# (e.g. 'jeka.version'). The environment is read once, by ENV_LINES, to start no process per lookup.
+# A multi-line value is cut at its first line.
+# Globals:
+#   ENV_LINES (read)
+#   ENV_NON_BASH_LINES (read)
+#   ENV_VALUE (write)
+# Arguments:
+#   $1 : the variable name
+#######################################
+compute_ENV_VALUE() {
+  ENV_VALUE=""
+  local lines="$ENV_LINES"
+  if [[ "$1" == *[!A-Za-z0-9_]* ]]; then
+    lines="$ENV_NON_BASH_LINES"
+  fi
+  if [[ "$lines" != *$'\n'"$1"=* ]]; then
+    return 0
+  fi
+  local rest="${lines#*$'\n'"$1"=}"
+  ENV_VALUE="${rest%%$'\n'*}"
+  return 0
 }
 
 #######################################
@@ -610,38 +874,58 @@ get_env_var_name() {
 #   Write env var name to stdout
 #######################################
 get_prop_value_from_base_dir() {
+  compute_PROP_VALUE "$1" "$2"
+  echo "$PROP_VALUE"
+}
+
+#######################################
+# Same as get_prop_value_from_base_dir, without starting a process nor a subshell: the startup runs it several times.
+# Globals:
+#   CMD_LINE_ARGS (read)
+#   GLOBAL_PROP_FILE (read)
+#   PROP_VALUE (write)
+# Arguments:
+#   $1 : the base directory from where looking for jeka.properties file
+#   $2 : the property name
+#######################################
+compute_PROP_VALUE() {
   local base_dir=$1
   local prop_name=$2
+  PROP_VALUE=""
 
-  # First look in command line args
-  local cmd_args_value
-  cmd_args_value="$(get_system_prop_from_args "$prop_name")"
-  if [ "$cmd_args_value" != "" ]; then
-    echo "$cmd_args_value"
+  # First look in command line args (all the matching values, one per line, as get_system_prop_from_args)
+  local prefix="-D$prop_name="
+  local arg
+  for arg in "${CMD_LINE_ARGS[@]}"; do
+    if [[ "$arg" == "$prefix"* ]]; then
+      if [ -n "$PROP_VALUE" ]; then
+        PROP_VALUE+=$'\n'
+      fi
+      PROP_VALUE+="${arg#"$prefix"}"
+    fi
+  done
+  if [ -n "$PROP_VALUE" ]; then
     return 0
   fi
 
   # Then look in env variables
-  local env_value
-  env_value=$(printenv "$prop_name")
-  if [ "$env_value" != "" ]; then
-    echo "$env_value"
+  compute_ENV_VALUE "$prop_name"
+  if [ -n "$ENV_VALUE" ]; then
+    PROP_VALUE="$ENV_VALUE"
     return 0
   fi
 
-  local value
-  value=$(get_prop_value_from_file "$base_dir/jeka.properties" "$prop_name")
-  if [ -z "$value" ]; then
+  compute_FILE_PROP_VALUE "$base_dir/jeka.properties" "$prop_name"
+  if [ -z "$FILE_PROP_VALUE" ]; then
     local parent_dir="$base_dir/.."
-    local parent_jeka_props="$parent_dir/jeka.properties"
-    if [ -f "$parent_jeka_props" ]; then
-      get_prop_value_from_base_dir "$parent_dir" "$prop_name"
-    else
-      get_prop_value_from_file "$GLOBAL_PROP_FILE" "$prop_name"
+    if [ -f "$parent_dir/jeka.properties" ]; then
+      compute_PROP_VALUE "$parent_dir" "$prop_name"
+      return 0
     fi
-    return 0
+    compute_FILE_PROP_VALUE "$GLOBAL_PROP_FILE" "$prop_name"
   fi
-  echo "$value"
+  PROP_VALUE="$FILE_PROP_VALUE"
+  return 0
 }
 
 #######################################
@@ -1037,15 +1321,18 @@ compute_base_dir_from_resolved_remote_arg() {
   local cache_dir_name
   cache_dir_name=$(get_folder_name_from_git_url "$remote_path")
   result=$(get_git_cache_dir)/"$cache_dir_name"
-  if [ "$should_clean" == "true" ]; then
+  local clone_msg="Cloning"
+  if [ "$should_clean" == "true" ] && [ -d "$result" ]; then
+    info "Deleting the cached clone $result, to clone $git_url again (-u option)"
     rm -rf "$result"
+    clone_msg="Cloning again"
   fi
   if [ ! -d "$result" ]; then
       local quiet_flag="--quiet"
       if [ "$IS_VERBOSE" != "" ]; then
         quiet_flag=""
       fi
-      info "Cloning $git_url into $result  ..."
+      info "$clone_msg $git_url into $result  ..."
       # $quiet_flag and $branch_args are not doubled-quoted on purpose (they may contains 0 or 2 args)
       # shellcheck disable=SC2086
       git clone $quiet_flag -c advice.detachedHead=false --depth 1 $branch_args "$git_url" "$result"
@@ -1116,12 +1403,14 @@ compute_JEKA_DIST_DIR() {
 
   local base_dir=$1
   local explicit_distrib_dir
-  explicit_distrib_dir=$(get_prop_value_from_base_dir "$base_dir" "jeka.distrib.location")
+  compute_PROP_VALUE "$base_dir" "jeka.distrib.location"
+  explicit_distrib_dir="$PROP_VALUE"
   if [ -n "$explicit_distrib_dir" ]; then
     JEKA_DIST_DIR="$explicit_distrib_dir"
   else
     local jeka_version=
-    jeka_version=$(get_prop_value_from_base_dir "$base_dir" "jeka.version")
+    compute_PROP_VALUE "$base_dir" "jeka.version"
+    jeka_version="$PROP_VALUE"
     if [[ -z "$jeka_version" || "$jeka_version" == "." ]]; then
       JEKA_DIST_DIR="$CURRENT_SCRIPT_DIR"  # if no version and distrib location specified, use the current script dir
     else
@@ -1177,6 +1466,14 @@ compute_JEKA_DIST_DIR() {
   fi
 }
 
+## Splits the JVM options of the JEKA_OPTS environment variable in words, as split_words does
+## (quotes group words, e.g. JEKA_OPTS='-Xmx1g "-Dfoo=a b"').
+## Returns value in JEKA_OPTS_ARGS
+compute_JEKA_OPTS_ARGS() {
+  split_words "${JEKA_OPTS:-}"
+  JEKA_OPTS_ARGS=("${SPLIT_WORDS[@]}")
+}
+
 ## Execute Jeka. Call `exec_jeka $base_dir`.
 ## Returns value in JEKA_CLASSPATH
 compute_JEKA_CLASSPATH() {
@@ -1226,6 +1523,50 @@ compute_JEKA_CLASSPATH() {
   JEKA_CLASSPATH="$boot_dir_args$jar_file"
 }
 
+#######################################
+# Computes the OS and architecture of the JDK to download. Called only before a download: 'uname' starts processes.
+# Globals:
+#   JDK_DOWNLOAD_OS (write)
+#   JDK_DOWNLOAD_LIBC_TYPE (write)
+#   JDK_DOWNLOAD_ARCH (write)
+#######################################
+compute_JDK_DOWNLOAD_PLATFORM() {
+  # OS specific support.  $var _must_ be set to either true or false.
+  case "$(uname -s)" in
+    Linux*)
+      JDK_DOWNLOAD_OS="linux"
+      if [ -f /etc/alpine-release ]; then
+        JDK_DOWNLOAD_OS=alpine-linux
+      fi
+      ;;
+    Darwin*)
+      JDK_DOWNLOAD_OS="mac"
+      JDK_DOWNLOAD_LIBC_TYPE="libc"; # necessary to download proper JDK
+      ;;
+  esac
+
+  case "$(uname -m)" in
+    i?86)
+      JDK_DOWNLOAD_ARCH="x32";;
+    x86_64|amd64)
+      JDK_DOWNLOAD_ARCH="x64";;
+    aarch64)
+      JDK_DOWNLOAD_ARCH="aarch64";;
+    armv7l)
+      JDK_DOWNLOAD_ARCH="arm";;
+    ppc64le)
+      JDK_DOWNLOAD_ARCH="ppc64le";;
+    s390x)
+      JDK_DOWNLOAD_ARCH="s390x";;
+    arm64)
+      JDK_DOWNLOAD_ARCH="arm64"
+      ;;
+    *)
+      JDK_DOWNLOAD_ARCH=""
+      ;;
+  esac
+}
+
 # call `get_or_download_jdk $JAVA_VERSION`. The result is set to DOWNLOAD_JDK_DIR var.
 get_or_download_jdk() {
   local JAVA_VERSION="$1"
@@ -1237,6 +1578,7 @@ get_or_download_jdk() {
   local jdk_cache_dir
   jdk_cache_dir="$(get_cache_dir)/jdks/$JDK_DOWNLOAD_DISTRIB-$JAVA_VERSION"
   if [ ! -d "$jdk_cache_dir" ]; then
+    compute_JDK_DOWNLOAD_PLATFORM
     if [ -z "$JDK_DOWNLOAD_OS" ]; then
       msg "Unable to download JDK, unsupported Operating System: $(uname -s)"
       msg "You may workaround this problem by specifying a 'jeka.jdk.$JAVA_VERSION' env var or property in ~/jeka/global.properties file."
@@ -1321,7 +1663,7 @@ fi
 #    JDK_DOWNLOAD_OS
 #    JDK_DOWNLOAD_LIBC_TYPE
 #    JDK_DOWNLOAD_ARCH
-#    JAVA_VERSION
+#    REQUESTED_JAVA_VERSION
 #    JAVA_HOME
 #    DEFAULT_JAVA_VERSION (read)
 #    JEKA_JDK_HOME
@@ -1336,48 +1678,14 @@ compute_JAVA_CMD() {
     return 0;
   fi
 
-  # OS specific support.  $var _must_ be set to either true or false.
-  case "$(uname -s)" in
-    Linux*)
-      JDK_DOWNLOAD_OS="linux"
-      if [ -f /etc/alpine-release ]; then
-        JDK_DOWNLOAD_OS=alpine-linux
-      fi
-      ;;
-    Darwin*)
-      JDK_DOWNLOAD_OS="mac"
-      JDK_DOWNLOAD_LIBC_TYPE="libc"; # necessary to download proper JDK
-      ;;
-  esac
-
-  case "$(uname -m)" in
-    i?86)
-      JDK_DOWNLOAD_ARCH="x32";;
-    x86_64|amd64)
-      JDK_DOWNLOAD_ARCH="x64";;
-    aarch64)
-      JDK_DOWNLOAD_ARCH="aarch64";;
-    armv7l)
-      JDK_DOWNLOAD_ARCH="arm";;
-    ppc64le)
-      JDK_DOWNLOAD_ARCH="ppc64le";;
-    s390x)
-      JDK_DOWNLOAD_ARCH="s390x";;
-    arm64)
-      JDK_DOWNLOAD_ARCH="arm64"
-      ;;
-    *)
-      JDK_DOWNLOAD_ARCH=""
-      ;;
-  esac
-
-  if [[ -z "$JAVA_VERSION" ]]; then
-      JAVA_VERSION=$(get_java_version_from_props "$BASE_DIR" )
+  if [[ -z "$REQUESTED_JAVA_VERSION" ]]; then
+      compute_PROP_VALUE "$BASE_DIR" "$JEKA_VERSION_PROP_NAME"
+      REQUESTED_JAVA_VERSION="${PROP_VALUE// /}"  # as get_java_version_from_props
   fi
 
-  # Validate that JAVA_VERSION starts with a digit
-  if [[ -n "$JAVA_VERSION" ]] && [[ ! "$JAVA_VERSION" =~ ^[0-9] ]]; then
-    msg "Error: jeka.java.version='$JAVA_VERSION' must start with a digit."
+  # Validate that REQUESTED_JAVA_VERSION starts with a digit
+  if [[ -n "$REQUESTED_JAVA_VERSION" ]] && [[ ! "$REQUESTED_JAVA_VERSION" =~ ^[0-9] ]]; then
+    msg "Error: jeka.java.version='$REQUESTED_JAVA_VERSION' must start with a digit."
     msg "Please check your jeka.properties file."
     exit 1
   fi
@@ -1385,17 +1693,18 @@ compute_JAVA_CMD() {
   if [ -n "$JEKA_JDK_HOME" ]; then # We can enforce usage of a specific JDK by setting JEKA_JDK_HOME env var
     JAVA_HOME="$JEKA_JDK_HOME"
 
-  elif [ -n "$JAVA_VERSION" ] || [ -z "$JAVA_HOME" ]; then # if a Java version is specified in then use one of the JeKa managed JDK
-    if [ -z "$JAVA_VERSION" ]; then
-      JAVA_VERSION=$"$DEFAULT_JAVA_VERSION"
+  elif [ -n "$REQUESTED_JAVA_VERSION" ] || [ -z "$JAVA_HOME" ]; then # if a Java version is specified in then use one of the JeKa managed JDK
+    if [ -z "$REQUESTED_JAVA_VERSION" ]; then
+      REQUESTED_JAVA_VERSION=$"$DEFAULT_JAVA_VERSION"
       if [ -n "$IS_VERBOSE" ]; then
         info "No JAVA_HOME defined and no jeka.java.version defined. Use Java $DEFAULT_JAVA_VERSION."
       fi
     fi
-    jdkPath=$(get_jdk_home_from_props "$BASE_DIR" "$JAVA_VERSION")
-    debug "JDK HOME $JAVA_VERSION from env or props : $jdkPath "
+    compute_PROP_VALUE "$BASE_DIR" "jeka.jdk.$REQUESTED_JAVA_VERSION"  # as get_jdk_home_from_props
+    jdkPath="$PROP_VALUE"
+    debug "JDK HOME $REQUESTED_JAVA_VERSION from env or props : $jdkPath "
     if [ -z "$jdkPath" ]; then
-      get_or_download_jdk "$JAVA_VERSION"
+      get_or_download_jdk "$REQUESTED_JAVA_VERSION"
       JAVA_HOME="$DOWNLOAD_JDK_DIR"
     else
       JAVA_HOME="$jdkPath"
@@ -1453,9 +1762,9 @@ execute_program_if_requested() {
   # if the project kbean declares a distinct java version, it should be run using that one
   project_java_version=$(get_prop_value_from_base_dir "$BASE_DIR" "@project.javaVersion")
   recompute_java_cmd="false"
-  original_java_version="$JAVA_VERSION"
-  if [[ -n "$project_java_version" && "$project_java_version" != "$JAVA_VERSION" ]]; then
-      JAVA_VERSION="$project_java_version"
+  original_java_version="$REQUESTED_JAVA_VERSION"
+  if [[ -n "$project_java_version" && "$project_java_version" != "$REQUESTED_JAVA_VERSION" ]]; then
+      REQUESTED_JAVA_VERSION="$project_java_version"
       JAVA_CMD=""
       compute_JAVA_CMD
       recompute_java_cmd=true
@@ -1464,7 +1773,7 @@ execute_program_if_requested() {
 
 
   if [[ "$recompute_java_cmd" == "true" ]]; then
-    JAVA_VERSION="$original_java_version"
+    REQUESTED_JAVA_VERSION="$original_java_version"
     JAVA_CMD=""
     compute_JAVA_CMD
   fi
@@ -1492,11 +1801,12 @@ execute_program_if_requested() {
     fi
   fi
 
+  compute_JEKA_OPTS_ARGS
   split_words "$build_cmd"
   local -a build_args=("${SPLIT_WORDS[@]}")
   # shellcheck disable=SC2145
   info "Launch build with command : ${heading_args[@]} ${build_args[@]}"
-  "$JAVA_CMD" "${JEKA_OPTS[@]}" "-Djeka.current.basedir=$BASE_DIR" -cp "$JEKA_CLASSPATH" "dev.jeka.core.tool.Main" "${heading_args[@]}" "${build_args[@]}"
+  "$JAVA_CMD" "${JEKA_OPTS_ARGS[@]}" "-Djeka.current.basedir=$BASE_DIR" -cp "$JEKA_CLASSPATH" "dev.jeka.core.tool.Main" "${heading_args[@]}" "${build_args[@]}"
   RETRY_AFTER_BUILD="true"
   execute_program_if_requested
 
@@ -1687,13 +1997,13 @@ execute_program_if_requested
 compute_JAVA_CMD
 
 ## Check java version
-if [[ -n "$JAVA_VERSION" ]]; then
-  JAVA_VERSION_MAJOR=$(echo "$JAVA_VERSION" | cut -d'.' -f1)
+if [[ -n "$REQUESTED_JAVA_VERSION" ]]; then
+  JAVA_VERSION_MAJOR=$(echo "$REQUESTED_JAVA_VERSION" | cut -d'.' -f1)
 
   # Proceed only if the major version is numeric
   if [[ "$JAVA_VERSION_MAJOR" =~ ^[0-9]+$ ]]; then
     if [[ "$JAVA_VERSION_MAJOR" -lt 21 ]]; then
-      echo "Warning: jeka.java.version is set to $JAVA_VERSION but 21 or greater is required since JeKa 0.11.56."
+      echo "Warning: jeka.java.version is set to $REQUESTED_JAVA_VERSION but 21 or greater is required since JeKa 0.11.56."
     fi
   fi
 fi
@@ -1703,6 +2013,7 @@ fi
 if [ -z "$DRY_RUN" ]; then
   compute_JEKA_DIST_DIR "$BASE_DIR"
   compute_JEKA_CLASSPATH "$JEKA_DIST_DIR"
+  compute_JEKA_OPTS_ARGS
 
-  exec "$JAVA_CMD" "${JEKA_OPTS[@]}" "-Djeka.current.basedir=$BASE_DIR" -cp "$JEKA_CLASSPATH" "dev.jeka.core.tool.Main" "$@"
+  exec "$JAVA_CMD" "${JEKA_OPTS_ARGS[@]}" "-Djeka.current.basedir=$BASE_DIR" -cp "$JEKA_CLASSPATH" "dev.jeka.core.tool.Main" "$@"
 fi
