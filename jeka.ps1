@@ -22,6 +22,8 @@
 # Execute JeKa by Downloading requiered potentialy missing dependencies (JDK, JeKa version)
 # The passed arguments are interpolated then passed to JeKA engine.
 #
+# To know how to use JeKa, don't read this script: run 'jeka --help', or 'jeka --llms' if you are an AI agent.
+#
 
 function MessageInfo {
   param([string]$msg)
@@ -103,10 +105,16 @@ class BaseDirResolver {
       return $this.url
     }
     $path = $this.cacheDir + "\git\" + $this.FolderName()
-    if ([System.IO.Directory]::Exists($path)) {
+    # git clones into an empty directory: the one a failed clone left, or that Windows doesn't delete because it is the
+    # current directory of a program
+    if ($this.HasContent($path)) {
       if ($this.updateFlag) {
         MessageInfo "Deleting the cached clone $path, to clone $($this.SubstringBeforeHash()) again (-u option)"
         Remove-Item -Path $path -Recurse -Force -ErrorAction SilentlyContinue
+        if ($this.HasContent($path)) {
+          Exit-Error ("Cannot delete $path. Close the programs that use it (terminal, IDE, Gradle daemon...), " +
+                  "then try again.")
+        }
         $this.GitClone($path)
       }
     } else {
@@ -115,30 +123,55 @@ class BaseDirResolver {
     return $path
   }
 
+  hidden [bool] HasContent([string]$path) {
+    return [System.IO.Directory]::Exists($path) -and
+            [System.IO.Directory]::GetFileSystemEntries($path).Length -gt 0
+  }
+
   hidden [void] GitClone([string]$path) {
     $branch = $this.SubstringAfterHash()
     $repoUrl = $this.SubstringBeforeHash()
     MessageInfo "Git clone $repoUrl"
 
-    # Arguments as an array, not a command string: a path with spaces stays one argument
-    $gitArgs = @('clone', '--quiet', '-c', 'advice.detachedHead=false', '--depth', '1')
-    if (-not [string]::IsNullOrEmpty($branch)) {
-      $gitArgs += @('--branch', $branch)
+    # Arguments as arrays, not command strings: a path with spaces stays one argument
+    if ($branch -match '^[0-9a-fA-F]{40}$') {
+      # A single commit: 'git clone' accepts branches and tags only
+      $gitCommands = @(
+        @('init', '--quiet', $path),
+        @('-C', $path, 'remote', 'add', 'origin', $repoUrl),
+        @('-C', $path, 'fetch', '--quiet', '--no-tags', '--depth', '1', 'origin', $branch),
+        @('-C', $path, '-c', 'advice.detachedHead=false', 'checkout', '--quiet', 'FETCH_HEAD')
+      )
+    } else {
+      $gitArgs = @('clone', '--quiet', '-c', 'advice.detachedHead=false', '--depth', '1')
+      if (-not [string]::IsNullOrEmpty($branch)) {
+        $gitArgs += @('--branch', $branch)
+      }
+      $gitArgs += @($repoUrl, $path)
+      $gitCommands = @(,$gitArgs)
     }
-    $gitArgs += @($repoUrl, $path)
 
     # Windows PowerShell 5.1 turns what a native command writes on stderr into errors, which stop the script as
     # $ErrorActionPreference is 'Stop': a git warning would make the clone fail. The exit code of git tells it.
     # Assigned here, the preference applies to this method only.
     $ErrorActionPreference = 'Continue'
     # Lines of stderr come as error records: an empty one would print as its exception type
-    & git @gitArgs 2>&1 | ForEach-Object {
-      if ($_ -is [System.Management.Automation.ErrorRecord]) { MessageInfo $_.Exception.Message } else { MessageInfo "$_" }
+    $exitCode = 0
+    foreach ($gitCommand in $gitCommands) {
+      & git @gitCommand 2>&1 | ForEach-Object {
+        if ($_ -is [System.Management.Automation.ErrorRecord]) { MessageInfo $_.Exception.Message } else { MessageInfo "$_" }
+      }
+      $exitCode = $LASTEXITCODE
+      if ($exitCode -ne 0) {
+        break
+      }
     }
-    $exitCode = $LASTEXITCODE
     if ($exitCode -ne 0) {
       # Otherwise, the next run would take the partial clone as the cached one
       Remove-Item -Path $path -Recurse -Force -ErrorAction SilentlyContinue
+      if ($branch -match '^[0-9a-fA-F]{7,39}$') {
+        MessageInfo "If '$branch' is a commit, give its full hash (40 characters)."
+      }
       throw "Git clone of $repoUrl failed with exit code $exitCode."
     }
   }
@@ -577,6 +610,7 @@ class Jdks {
   # Keep in sync with 'find_jdk_package' of the jeka bash script
   hidden [hashtable] FindPackage([string]$query) {
     $webClient = New-Object System.Net.WebClient
+    $webClient.Headers.Add("User-Agent", "jeka")  # the snapshot repository of Maven Central refuses requests without it
     try {
       $packages = $webClient.DownloadString("https://api.foojay.io/disco/v3.0/packages?$query") | ConvertFrom-Json
       $id = [string]$packages.result[0].id
@@ -660,6 +694,9 @@ class JekaDistrib {
   [Props]$props
   [String]$cacheDir
 
+  # Set by GetBinDir: true if the distribution was there before this run, and not set by hand
+  [bool]$kept = $false
+
   JekaDistrib([Props]$props, [string]$cacheDir) {
     $this.props = $props
     $this.cacheDir = $cacheDir
@@ -683,11 +720,13 @@ class JekaDistrib {
         Write-ErrorLine "Specify one the mentionned above properties or invoke 'jeka' if JeKa is installed on host machine."
         exit 1
       }
+      $this.kept = $true
       return $dir
     }
 
     $distDir = $this.cacheDir + "\distributions\" + $jekaVersion
     if ( [System.IO.Directory]::Exists($distDir)) {
+      $this.kept = $true
       return "$distDir\bin"
     }
 
@@ -695,6 +734,10 @@ class JekaDistrib {
     # repository of 'jeka.repos.download': a URL, with the credentials of 'jeka.repos.download', or a name, with the
     # URL and the credentials of 'jeka.repos.<name>', as JeKa reads them.
     $distRepo = "https://repo.maven.apache.org/maven2"
+    $isSnapshot = $jekaVersion.EndsWith("-SNAPSHOT")
+    if ($isSnapshot) {
+      $distRepo = "https://central.sonatype.com/repository/maven-snapshots"
+    }
     $credPrefix = "jeka.repos.download"
     $specificDistRepo = $this.props.GetInterpolatedValue("jeka.distrib.repo")
     if (![String]::IsNullOrWhiteSpace($specificDistRepo)) {
@@ -713,8 +756,8 @@ class JekaDistrib {
       }
     }
     $distRepo = $distRepo.TrimEnd('/')  # 'https://host/' would give 'https://host//dev/...'
-    $url = "$distRepo/dev/jeka/jeka-core/$jekaVersion/jeka-core-$jekaVersion-distrib.zip"
-    $zipExtractor = [ZipExtractor]::new($url, $distDir)
+    $versionUrl = "$distRepo/dev/jeka/jeka-core/$jekaVersion"
+    $zipExtractor = [ZipExtractor]::new("$versionUrl/jeka-core-$jekaVersion-distrib.zip", $distDir)
 
     # When set, the distribution is used only if it has this checksum
     $distSha256 = $this.props.GetValue("jeka.distrib.sha256")
@@ -743,8 +786,35 @@ class JekaDistrib {
       }
     }
 
+    if ($isSnapshot) {
+      $fileVersion = $this.SnapshotFileVersion($versionUrl, $jekaVersion, $zipExtractor.authorisationHeader)
+      $zipExtractor.url = "$versionUrl/jeka-core-$fileVersion-distrib.zip"
+    }
+
     $zipExtractor.Extract()
     return "$distDir\bin"
+  }
+
+  # Version in the file names of a SNAPSHOT: 'master-SNAPSHOT' gives 'master-20261222.093000-1' in a repository that
+  # stores its snapshots with timestamped file names, as its maven-metadata.xml says. Otherwise, the version itself.
+  hidden [string] SnapshotFileVersion([string]$versionUrl, [string]$version, [string]$authHeader) {
+    $webClient = [System.Net.WebClient]::new()
+    $webClient.Headers.Add("User-Agent", "jeka")  # the snapshot repository of Maven Central refuses requests without it
+    try {
+      if (![String]::IsNullOrWhiteSpace($authHeader)) {
+        $webClient.Headers.Add("Authorization", $authHeader)
+      }
+      [xml]$metadata = $webClient.DownloadString("$versionUrl/maven-metadata.xml").TrimStart([char]0xFEFF)
+      $snapshot = $metadata.metadata.versioning.snapshot
+      if ($snapshot.timestamp -and $snapshot.buildNumber) {
+        return $version.Substring(0, $version.Length - "SNAPSHOT".Length) + $snapshot.timestamp + "-" + $snapshot.buildNumber
+      }
+    } catch {
+      # No metadata: file names are not timestamped
+    } finally {
+      $webClient.Dispose()
+    }
+    return $version
   }
 
   [string] GetJar() {
@@ -776,7 +846,8 @@ class ZipExtractor {
     Expand-Archive -Path $zipFile -DestinationPath $partDir -Force
     Remove-Item -Path $zipFile
     $subDirs = Get-ChildItem -Path $partDir -Directory
-    $root = "$partDir\$($subDirs[0])"
+    # FullName: as a string, a directory is its name in Windows PowerShell 5.1, but its full path in PowerShell 7
+    $root = $subDirs[0].FullName
     MessageVerbose "Moving downloaded JDK $root to $($this.dir)"
     $this.MoveIntoPlace($root)
     Remove-Item -Path $partDir -Recurse -Force
@@ -812,6 +883,7 @@ class ZipExtractor {
   hidden [string] Download() {
     $downloadFile = [System.IO.Path]::GetTempFileName() + ".zip"
     $webClient = New-Object System.Net.WebClient
+    $webClient.Headers.Add("User-Agent", "jeka")  # the snapshot repository of Maven Central refuses requests without it
     if (![String]::IsNullOrWhiteSpace($this.authorisationHeader)) {
       $webClient.Headers.Add("Authorization", $this.authorisationHeader)
     }
@@ -1039,6 +1111,83 @@ function IsRunnableJar([string]$jarFile) {
   }
 }
 
+# Both encodings: Java takes the one of the input for its output
+function Set-ConsoleEncoding([System.Text.Encoding]$encoding) {
+  try { [Console]::OutputEncoding = $encoding } catch { }
+  try { [Console]::InputEncoding = $encoding } catch { }
+}
+
+# Returns the encoding to put back, or $null if there is no console to change
+function Set-Utf8Console {
+  if ([Console]::IsOutputRedirected) {
+    return $null
+  }
+  try {
+    # Not read from [Console]::OutputEncoding: it ignores a 'chcp' run before in the same session
+    $current = [System.Text.Encoding]::GetEncoding([int]((chcp.com) -replace '\D', ''))
+  } catch {
+    return $null
+  }
+  Set-ConsoleEncoding (New-Object System.Text.UTF8Encoding $false)
+  return $current
+}
+
+# Returns the JVM options to start JeKa from its CDS archive, which holds its classes already parsed. If the archive
+# doesn't exist yet, the options let JeKa create it, at the end of the first build compiling Java.
+# There is one archive per JDK build, next to the JeKa jar: it disappears with the distribution.
+# Without a usable archive, JeKa just starts slower.
+# The archive is created only if $distribKept: a distribution just downloaded means a new machine, or no cache, so the
+# archive would probably be thrown away with it. JEKA_CDS=on creates it anyway. JEKA_CDS=off uses no archive.
+# Keep in sync with 'compute_CDS_ARGS' of the jeka bash script
+function Get-CdsOpts([string]$javaCmd, [string]$jekaJar, [bool]$distribKept) {
+  if (($Env:JEKA_CDS -in @('off', 'false')) -or -not [System.IO.File]::Exists($jekaJar)) {
+    return @()
+  }
+
+  # Options that conflict with ours, or agents, which change the classes
+  if ($Env:JEKA_OPTS -cmatch '-Xshare|SharedArchive|ArchiveClasses|DynamicDump|AOT|-javaagent|-agent') {
+    return @()
+  }
+
+  # Only HotSpot has this default archive, on top of which ours is created
+  $jdkHome = Split-Path (Split-Path $javaCmd)
+  $releaseFile = "$jdkHome\release"
+  if (-not [System.IO.File]::Exists($releaseFile) -or -not [System.IO.File]::Exists("$jdkHome\bin\server\classes.jsa")) {
+    return @()
+  }
+
+  $release = @{}
+  foreach ($line in [System.IO.File]::ReadAllLines($releaseFile)) {
+    $key, $value = $line -split '=', 2
+    $release[$key] = "$value".Trim().Trim('"')
+  }
+  $runtimeVersion = [string]$release['JAVA_RUNTIME_VERSION']
+  if ($runtimeVersion -notmatch '^(\d+)') {
+    return @()
+  }
+  $major = [int]$Matches[1]
+  $archiveName = "$($release['IMPLEMENTOR'])-$runtimeVersion-$($release['OS_ARCH'])" -replace '[^a-zA-Z0-9._-]', '_'
+  $archive = "$(Split-Path $jekaJar)\cds\$archiveName.jsa"
+  $jarTime = [System.IO.File]::GetLastWriteTimeUtc($jekaJar)
+
+  # The time of a missing file is in 1601
+  if ([System.IO.File]::GetLastWriteTimeUtc($archive) -gt $jarTime) {
+    $opts = @("-XX:SharedArchiveFile=$archive")
+  } elseif ((-not $distribKept -and ($Env:JEKA_CDS -notin @('on', 'true'))) -or
+      ([System.IO.File]::GetLastWriteTimeUtc("$archive.failed") -gt $jarTime)) {
+    return @()
+  } else {
+    $opts = @("-XX:+RecordDynamicDumpInfo", "-Djeka.internal.cds.archive=$archive")
+  }
+
+  # The JVM would warn on the output of JeKa when it can't use the archive, and for each class it can't archive
+  $opts += "-Xlog:cds*=off"
+  if ($major -ge 25) {
+    $opts += "-Xlog:aot*=off"
+  }
+  return $opts
+}
+
 function ExecJekaEngine {
   param(
     [string]$baseDir,
@@ -1051,10 +1200,32 @@ function ExecJekaEngine {
 
   $jekaDistrib = [JekaDistrib]::new($props, $cacheDir)
   $jekaJar = $jekaDistrib.GetJar()
-  $classpath = "$baseDir\jeka-boot\*;$jekaJar"
-  $jekaOpts = if ($Env:JEKA_OPTS) { [Props]::ParseCommandLine($Env:JEKA_OPTS) } else { @() }
+  $classpath = $jekaJar
+  $cdsOpts = @()
+  if ([System.IO.Directory]::Exists("$baseDir\jeka-boot")) {
+    $classpath = "$baseDir\jeka-boot\*;$jekaJar"
+  } else {
+    # The archive only suits a classpath starting with the JeKa jar
+    $cdsOpts = @(Get-CdsOpts $javaCmd $jekaJar $jekaDistrib.kept)
+  }
+
+  # JeKa runs with the C1 compiler only, as most commands are too short for C2 to pay off. The option comes first, so that
+  # JEKA_OPTS can override it: the JVM keeps the last value.
+  # With C1 only, the JVM reserves 48 MB for the compiled code instead of 240 MB: too little for the compilers of a big project.
+  $jekaOpts = @("-XX:TieredStopAtLevel=1", "-XX:ReservedCodeCacheSize=240m")
+  if ($Env:JEKA_OPTS) {
+    $jekaOpts += [Props]::ParseCommandLine($Env:JEKA_OPTS)
+  }
   $baseDirProp = "-Djeka.current.basedir=$baseDir"
-  & "$javaCmd" @jekaOpts "$baseDirProp" -cp "$classpath" "dev.jeka.core.tool.Main" $cmdLineArgs
+  # JeKa writes in UTF-8. The programs run with '-p' don't always: they get the encoding of the console back.
+  $consoleEncoding = Set-Utf8Console
+  try {
+    & "$javaCmd" @cdsOpts @jekaOpts "$baseDirProp" -cp "$classpath" "dev.jeka.core.tool.Main" $cmdLineArgs
+  } finally {
+    if ($null -ne $consoleEncoding) {
+      Set-ConsoleEncoding $consoleEncoding
+    }
+  }
 }
 
 function ReadJvmOptions{
@@ -1088,7 +1259,8 @@ function ExecProg {
     [array]$jvmOptions = ReadJvmOptions -progDir $progDir
     Write-Verbose "Run Java program $progFile with args $argLine"
 
-    & "$javaCmd" $jvmOptions -jar "$sypPropArgs" "$progFile" $sanitizedProgArgs
+    # Not quoted: PowerShell 7 passes an empty string as an argument, and several properties would become a single one
+    & "$javaCmd" $jvmOptions $sypPropArgs -jar "$progFile" $sanitizedProgArgs
   }
 }
 
